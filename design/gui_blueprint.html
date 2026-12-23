@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Pipeline GUI blueprint</title>
-<meta name="claude:search" content="Interactive blueprint of a one-screen interface for a spike-sorting pipeline. A single board shows recordings against probes on the left and six operations (sync, join, sort, measure, align, copy) against probes on the right; cells fill as a simulated run progresses and empty again when a setting they depend on changes. Click a recording, probe, ADC input, unit or operation to open its panel, drag recordings to reorder, start and stop the run. An operations view shows how they link: the files between them, their status files and the order of a run. A clickable wireframe or UI mock-up on simulated data.">
+<meta name="claude:search" content="Interactive blueprint of a one-screen interface for a spike-sorting pipeline. A single board shows recordings against probes on the left and six operations (sync, join, sort, measure, align, copy) against probes on the right; cells fill as a simulated run progresses and turn pale when a setting they depend on changes. Click a recording, probe, ADC input, unit or operation to open its panel, drag recordings to reorder, start and stop the run, undo anything. An operations view shows how they link: the files between them, their status files and the order of a run. A clickable wireframe or UI mock-up on simulated data.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400..700&display=swap" rel="stylesheet">
@@ -39,43 +39,58 @@ body{background:var(--ground);color:var(--ink);font:400 16px/1.45 Archivo,"Helve
 button,input{font:inherit;color:inherit}
 button{background:none;border:0;padding:0;cursor:pointer}
 button:disabled{cursor:default}
+button *{pointer-events:none}                /* a press belongs to the button, not to the text that changes inside it */
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 [hidden]{display:none!important}
 h1,h2,p,dl,dd,ol,pre{margin:0;padding:0}
 small{font-size:13px;color:var(--soft);font-weight:400}
 code{font:13px/1.4 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--soft);overflow-wrap:anywhere}
 
-main{max-width:1500px;margin:0 auto;padding:18px max(16px,2.4vw) 84px}
+main{max-width:2200px;margin:0 auto;padding:18px max(16px,2.4vw) 84px}
 
 /* ---------- top: one title, one action ---------- */
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;margin-bottom:14px;position:relative}
-h1{font-size:clamp(24px,2.6vw,34px);line-height:1.05;font-weight:700;letter-spacing:-.015em}
-h1 button{display:flex;align-items:center;gap:10px;min-height:44px;text-align:left}
+h1{min-width:0;font-size:clamp(24px,2.6vw,34px);line-height:1.05;font-weight:700;letter-spacing:-.015em}
+h1 button{display:flex;align-items:center;gap:10px;min-height:44px;text-align:left;overflow-wrap:anywhere}
 h1 svg{width:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4}
-.go{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.go>span{margin-right:6px}
+h1 small{font-size:16px;letter-spacing:0;padding-top:.4em}
+.go{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.news{line-height:1.25;text-align:right;margin-right:6px}
+.news b{font-weight:600}.news small{display:block}
+button.news{min-height:44px;padding:0 10px;margin:0;border-radius:7px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+button.news:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}
+.need{min-height:44px;padding:0 14px 0 11px;display:flex;align-items:center;gap:8px;border-radius:7px;background:var(--wrong-tile);color:var(--wrong);box-shadow:inset 0 0 0 1.5px var(--wrong);font-weight:600;white-space:nowrap}
+.need:hover{box-shadow:inset 0 0 0 2.5px var(--wrong)}
+.need::before,.cell.bad span::before{content:"!";flex:none;width:18px;height:18px;border-radius:50%;background:var(--wrong);color:var(--card);font-size:14px;line-height:18px;font-weight:700;text-align:center}
+.back{display:flex;margin-left:auto}
+.back button{width:44px;height:44px;border-radius:7px;display:grid;place-items:center}
+.back button:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}
+.back svg{width:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .btn{min-height:44px;padding:0 16px;border-radius:7px;border:1.5px solid var(--ink);background:var(--card);font-weight:600;white-space:nowrap}
 .btn:hover:not(:disabled){background:var(--tile)}
 .btn.pri{background:var(--ink);color:var(--card)}
 .btn.pri:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 84%,var(--card))}
-.btn.pri i{font-style:normal;font-weight:400;opacity:.78;margin-left:4px}
-.btn:disabled{opacity:.4}
+.btn i{font-style:normal;font-weight:400;opacity:.8;margin-left:4px}
+.btn:disabled{opacity:.4}.halt{min-width:196px}p.news{min-width:8.8em}       /* Stop never moves while its price changes */
 .btn.sm{min-height:36px;padding:0 12px;font-size:15px}
 .bad{color:var(--wrong)}
 
 /* session list: every run is drawn as a tiny board */
-.runs{position:absolute;z-index:20;top:52px;left:0;width:min(420px,100%);background:var(--card);border-radius:12px;padding:8px;box-shadow:0 12px 40px #15201a40}
-.runs>button{display:grid;grid-template-columns:1fr auto auto;align-items:center;gap:16px;width:100%;min-height:52px;padding:6px 12px;border-radius:7px;text-align:left;font-weight:600}
-.runs>button:hover{background:var(--tile)}
-.runs>button[aria-current=true]{background:var(--look);color:#15201a}
-.runs>button[aria-current=true] small{color:#15201a}
-.runs svg{display:block}
-.runs p{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px 12px 8px}
-.runs label{display:grid;gap:4px;font-size:13px;color:var(--soft)}
+.runs{position:absolute;z-index:20;top:52px;left:0;width:min(470px,100%);background:var(--card);border-radius:12px;padding:8px;box-shadow:0 12px 40px #15201a40}
+.ses{border-radius:8px}
+.ses>button{display:grid;grid-template-columns:minmax(0,1fr) auto auto;overflow-wrap:anywhere;align-items:center;gap:14px;width:100%;min-height:54px;padding:6px 8px 6px 12px;border-radius:8px;text-align:left;font-weight:600}
+.ses:not(.cur)>button:hover{background:var(--tile)}
+.ses.cur,.ses.cur small,.ses.cur label{background:var(--look);color:#15201a}
+.ses p{display:grid;grid-template-columns:2fr 3fr;gap:10px;padding:2px 12px 12px}
+.ses label{display:grid;gap:4px;font-size:13px}
+.ses label input{border-color:#15201a}
+.mini{display:block;background:var(--card);padding:5px;border-radius:5px;box-sizing:content-box}
+.mini path{fill:var(--p)}.mini .todo{fill:var(--line)}.mini .old{opacity:.38}
+.mini .run,.mini .bad{fill:none;stroke:var(--p);stroke-width:1.8}.mini .bad{stroke:var(--wrong)}
 
 /* ---------- the board ---------- */
 .board{position:relative;--h:56px;--r:clamp(62px,calc((100svh - 390px)/var(--n)),118px);--c:min(60px,calc(var(--r) - 14px));
-  display:grid;grid-template-columns:116px minmax(0,1fr) 44px minmax(486px,43%);background:var(--card);border-radius:14px;padding:16px 20px 12px 16px}
+  display:grid;grid-template-columns:128px minmax(0,1fr) 44px minmax(486px,min(43%,780px));background:var(--card);border-radius:14px;padding:16px 20px 12px 16px}
 .busy .board{--r:58px}
 .hd{height:var(--h);margin-bottom:6px;position:relative}
 .row{height:var(--r);display:flex;align-items:center;transition:height .22s ease}
@@ -83,13 +98,18 @@ h1 svg{width:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4}
 #what{display:grid;align-content:center;padding-left:10px;font-weight:600;line-height:1.25}
 #what small{display:block}
 .name{gap:2px}
-.dot{width:34px;height:44px;flex:none;display:grid;place-items:center}
-.dot::before{content:"";width:13px;height:13px;border-radius:50%;border:2.5px solid var(--p,var(--ink));background:var(--p,var(--ink))}
-.dot[aria-pressed=false]::before{background:none}
-.nm{display:grid;align-content:center;min-height:44px;padding:3px 8px;border-radius:6px;text-align:left;font-weight:600;line-height:1.2}
+.sw{width:38px;height:44px;flex:none;position:relative;border-radius:7px}
+.sw::before,.opt::before{content:"";box-sizing:border-box;width:32px;height:19px;border-radius:10px;border:2px solid var(--soft);transition:background .15s}
+.sw::before{position:absolute;left:3px;top:12.5px}
+.sw::after,.opt::after{content:"";position:absolute;width:11px;height:11px;border-radius:50%;background:var(--soft);transition:transform .15s}
+.sw::after{left:7px;top:16.5px}
+.sw[aria-checked=true]::before,.opt[aria-checked=true]::before{background:var(--p,var(--ink));border-color:var(--p,var(--ink))}
+.sw[aria-checked=true]::after,.opt[aria-checked=true]::after{background:var(--card);transform:translateX(13px)}
+.sw:hover{background:var(--tile)}
+.nm{flex:1;margin-right:6px;display:grid;align-content:center;min-height:44px;padding:3px 8px;border-radius:6px;text-align:left;font-weight:600;line-height:1.2}
 .nm:hover{background:var(--tile)}
 .adc{height:52px}.adc .cell{height:44px}
-.adc .nm{margin-left:36px}
+.adc .nm{margin-left:40px}
 .time{display:flex;gap:3px;position:relative}
 .rec{position:relative;min-width:min(78px,100%/var(--m) - 3px);touch-action:pan-y}
 .rec.drag{z-index:3;background:var(--card);box-shadow:0 0 0 3px var(--card);cursor:grabbing}
@@ -106,12 +126,16 @@ h1 svg{width:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4}
 .st path{fill:none;stroke:var(--p);stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .st .rug{opacity:.5}.st .solid{fill:var(--p);stroke:none}
 .st .zero{stroke:var(--line);stroke-width:1}
+.st .rule{stroke:var(--soft);stroke-width:1}
 .st .dots{stroke-width:2.6;stroke-linecap:round}
 .st .one{stroke:var(--ink);stroke-width:2.6;stroke-linecap:round}
 .cloud{position:absolute;inset:0;background:var(--p);mask:var(--pic) 0 0/100% 100% no-repeat;-webkit-mask:var(--pic) 0 0/100% 100% no-repeat}
 .cloud.back{opacity:.3}
+.cloud[data-shot]{visibility:hidden}
 .st.off svg,.st.off .cloud{opacity:.22}
-.st .gap{position:absolute;width:11px;height:11px;margin:-5.5px;border-radius:50%;background:var(--card);border:2px solid var(--p)}
+.st .gap{position:absolute;width:17px;height:17px;margin:-8.5px;border-radius:50%;background:var(--card)}
+.gap::before,.gap::after{content:"";position:absolute;left:3px;right:3px;top:7.25px;height:2.5px;border-radius:1px;background:var(--p);rotate:45deg}
+.gap::after{rotate:-45deg}
 .st small{position:absolute;top:2px;transform:translateX(-50%);line-height:1;white-space:nowrap}
 .st.none{background:var(--wrong-tile)}
 .st b{color:var(--wrong);font-weight:600;white-space:nowrap}
@@ -127,47 +151,58 @@ h1 svg{width:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4}
 
 .pipes{position:relative}
 .pipes .hd,.pipes .row{display:flex;gap:3px}
+.pipes .hd i{display:none}
 .sh{flex:1;background:var(--ground);border-radius:5px;padding:0 4px;font-weight:600;line-height:1.25;text-align:center;white-space:nowrap}
 .sh small{display:block}
-.sh:hover:not(.lit),.rh:hover:not(.lit){background:color-mix(in srgb,var(--ground) 86%,var(--ink))}
-.sh.off{background:var(--tile);color:var(--soft)}
+.sh:hover:not(.lit),.rh:hover:not(.lit){background:color-mix(in srgb,var(--ground) 86%,var(--ink))}.sh:hover small,.rh:hover small{color:inherit}
+.sh.off:not(.lit){background:var(--tile);color:var(--soft)}
 .sh:first-of-type{border-radius:10px 5px 5px}
 .sh:last-of-type{border-radius:5px 10px 5px 5px}
 .lit,.lit:hover{background:var(--look);color:#15201a;box-shadow:inset 0 -3px #15201a}
 .lit small,.lit small.bad{color:#15201a}
+/* five looks: to do is empty, running has an outline and a bar, done is full, old is striped, a problem is outlined in red with a mark */
 .cell{flex:1;height:var(--c);position:relative;border-radius:3px;background:var(--tile);font-weight:600;overflow:hidden;transition:height .22s ease;container-type:inline-size}
 .cell span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;white-space:nowrap}
-.cell .full{background:var(--p);color:var(--in);clip-path:inset(0 calc(100% - var(--part,0)*100%) 0 0)}
+.cell.done{background:var(--p);color:var(--in)}
+.cell.old{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--p) 30%,var(--card)) 0 4px,color-mix(in srgb,var(--p) 11%,var(--card)) 4px 9px)}
+.cell.run{background:var(--card);box-shadow:inset 0 0 0 3px var(--p)}
+.cell.run span{bottom:13px;font-size:15px}
+.cell.run::before{content:"";position:absolute;left:10px;right:10px;bottom:9px;height:7px;background:linear-gradient(90deg,var(--p) calc(var(--part)*100%),var(--line) 0);--w:calc((100% - (var(--k) - 1)*2px)/var(--k));mask:repeating-linear-gradient(90deg,#000 0 var(--w),#0000 0 calc(var(--w) + 2px))}
+.cell.bad{background:var(--wrong-tile);color:var(--wrong);box-shadow:inset 0 0 0 2px var(--wrong)}
+.cell.bad span{gap:6px;line-height:1;text-align:left}
+.cell.bad b{font-size:15px;font-weight:600}
 .who{display:none}
 .who+.cell{border-radius:10px 3px 3px 10px}
 .cell:last-child{border-radius:3px 10px 10px 3px}
-button.cell:hover{box-shadow:inset 0 0 0 2px var(--line)}
-.cell.off{background:none;box-shadow:none}
+.cell.todo:hover,.cell.old:hover{box-shadow:inset 0 0 0 2px var(--soft)}
+.cell.done:hover{background:color-mix(in srgb,var(--p) 86%,var(--ink))}
+.cell.off{background:none}
 .cell.off::before{content:"";position:absolute;left:-3px;right:-3px;top:calc(50% - 1px);height:2px;background:var(--line)}
-.cell.need{background:var(--wrong-tile);color:var(--wrong)}
-.cell.need .full{background:var(--wrong)}
 .cell.pick::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 4px var(--look),inset 0 0 0 5.5px #15201a}
-.cell.steps::before{content:"";position:absolute;left:9px;right:9px;bottom:7px;height:6px;background:linear-gradient(90deg,var(--p) calc(var(--part)*100%),var(--line) 0);--w:calc((100% - (var(--k) - 1)*2px)/var(--k));mask:repeating-linear-gradient(90deg,#000 0 var(--w),#0000 0 calc(var(--w) + 2px))}
-.cell.steps .full{display:none}.cell.steps .base{bottom:12px;font-size:15px}
+.cell.run.pick,.cell.bad.pick{overflow:visible;z-index:1}
+.cell.run.pick::after,.cell.bad.pick::after{inset:-3px;box-shadow:0 0 0 1.5px #15201a,inset 0 0 0 3px var(--look)}
 .cell svg{width:16px;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
-@container (max-width:84px){.cell u{display:none}}
-@container (max-width:60px){.steps .base{display:none!important}}
-@container (max-width:52px){.cell .base,.cell .full{font-size:13px}}
 .cell u{text-decoration:none}
 
 .two{display:none}
-.drop{grid-column:1/-1;min-height:min(420px,56svh);display:grid;place-content:center;justify-items:center;gap:18px;border:2px dashed var(--line);border-radius:10px;font-size:20px;font-weight:600;text-align:center;padding:20px}
+.first{grid-column:1/-1;justify-self:center;width:min(560px,100%);min-height:min(440px,58svh);display:grid;align-content:center;gap:10px;padding:16px 4px}
+.first h2{font-size:20px;line-height:1.2;margin-top:14px}
+.day{display:grid;grid-template-columns:4.4em minmax(0,1fr) auto;gap:4px 10px;align-items:baseline;padding:15px 16px;border-radius:8px;background:var(--tile);text-align:left}
+.day:hover{box-shadow:inset 0 0 0 2px var(--soft)}
+.day span{display:flex;flex-wrap:wrap;gap:2px 18px;font-weight:600}
+.day i{font-style:normal}
 
 /* ---------- tray: three slots, one per direction of the board ---------- */
-.tray{display:grid;grid-template-columns:minmax(270px,3fr) minmax(0,6fr) minmax(340px,4.2fr);gap:14px;margin-top:14px;align-items:stretch}
+.tray{display:grid;grid-template-columns:clamp(270px,22vw,380px) minmax(0,1fr) clamp(340px,29vw,470px);gap:14px;margin-top:14px;align-items:stretch}
 .hint{grid-column:1/-1;text-align:center;color:var(--soft);padding-top:18px}
-.mod{background:var(--card);border-radius:14px;padding:14px 16px 12px;display:flex;flex-direction:column;gap:12px}
+.mod{position:relative;background:var(--card);border-radius:14px;padding:12px 16px 12px;display:flex;flex-direction:column;gap:12px}
 #m-probe{grid-column:1}#m-rec{grid-column:2}#m-op{grid-column:3}
-.mod header{display:flex;align-items:center;gap:8px;min-height:44px;margin-right:-8px;flex-wrap:wrap}
+.mod header{display:flex;align-items:center;gap:4px 10px;min-height:44px;padding-right:36px;flex-wrap:wrap}
 .mod h2{font-size:20px;line-height:1.1;font-weight:700;margin-right:auto;display:flex;align-items:center;gap:8px}
-.mod h2 .dot{margin-left:-10px}
+.mod h2 .sw{margin-left:-3px}
 .mod header>small{font-size:15px}
 .x{width:40px;height:44px;border-radius:7px;display:grid;place-items:center}
+.mod header .x{position:absolute;right:8px;top:12px}
 .x:hover{background:var(--tile)}
 .x svg,.arr svg{width:14px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 .mod footer{display:flex;align-items:center;justify-content:space-between;gap:4px 14px;flex-wrap:wrap;margin-top:auto;min-height:36px}
@@ -202,16 +237,14 @@ option{background:var(--card);color:var(--ink)}
 .arr button:disabled{opacity:.3}
 .move{font-weight:400;font-size:15px}
 .move .link{width:auto;margin:0 -8px 0 6px}
-.tabs{display:flex;gap:4px;margin:0 -9px 0 auto}
-.tabs button{min-height:36px;padding:0 9px;border-radius:6px;color:var(--soft);font-size:15px}
-.tabs button:hover{background:var(--tile)}
-.tabs button[aria-pressed=true]{color:var(--ink);font-weight:600}
+.tabs button{flex:1 1 0}.seg.wrap{flex-wrap:wrap}.seg.wrap button{white-space:normal;overflow-wrap:anywhere;min-width:0}
 .link{min-height:36px;padding:0 8px;margin:0 -8px;border-radius:6px;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px;font-size:15px}
 .link:hover{background:var(--tile)}
 .path{min-height:36px;padding:0 6px;margin:0 -6px;border-radius:6px;text-align:left;font:13px/1.4 ui-monospace,"SF Mono",Menlo,Consolas,monospace;color:var(--soft);overflow-wrap:anywhere}
 .path:hover{background:var(--tile);color:var(--ink)}
 
 /* recording: the pulses at one moment */
+.f .link,.note .link{margin:0;padding:0 4px}.lane .link{margin:0 0 0 -4px}
 .lane{display:grid;grid-template-columns:58px minmax(0,1fr) 92px;gap:10px;align-items:center;font-weight:600;min-height:54px;max-height:92px}
 .lane>:last-child{justify-self:start}
 .lane>:first-child{overflow:hidden;text-overflow:ellipsis}
@@ -259,10 +292,10 @@ option{background:var(--card);color:var(--ink)}
 .phases b{margin-left:auto}
 .phases .past{color:var(--ink)}.phases .past::before{background:var(--p);border-color:var(--p)}
 .phases .here{color:var(--ink);font-weight:600}.phases .here::before{border-color:var(--p)}
-.opt{display:grid;grid-template-columns:13px minmax(0,1fr) auto;gap:0 12px;align-items:center;min-height:42px;width:calc(100% + 16px);margin:0 -8px;padding:2px 8px;border-radius:6px;text-align:left;font-weight:600;line-height:1.25}
-.opt::before{content:"";width:13px;height:13px;border-radius:50%;border:2.5px solid var(--ink)}
-.opt[aria-pressed=true]::before{background:var(--ink)}
+.opt{position:relative;display:grid;grid-template-columns:32px minmax(0,1fr) auto;gap:0 12px;align-items:center;min-height:44px;width:calc(100% + 16px);margin:0 -8px;padding:3px 8px;border-radius:6px;text-align:left;font-weight:600;line-height:1.25}
+.opt::after{left:12px;top:calc(50% - 5.5px)}
 .opt:hover:not(:disabled){background:var(--tile)}
+.opt:disabled::before,.face.off .opt{opacity:.45}.face.off .opt::before{opacity:1}
 .opt small{display:block}
 .hist{position:relative;display:flex;align-items:flex-end;gap:2px;height:104px;border-bottom:1.5px solid var(--line)}
 .hist i{flex:1;height:100%;display:flex;align-items:flex-end}
@@ -289,9 +322,10 @@ option{background:var(--card);color:var(--ink)}
 .files>*{min-height:32px;display:flex;align-items:center;border-top:1px solid var(--tile)}
 .files code{color:var(--ink);margin-right:-14px;padding-right:14px}.files b{margin-right:-14px;padding-right:14px;justify-content:flex-end}
 .tally{grid-template-columns:minmax(0,1.1fr) minmax(0,1.5fr) auto}
+.tally>small{min-height:20px}
 .tally b,.tally span{min-height:40px;display:flex;align-items:center;gap:9px;white-space:nowrap}
 .tally b::before{content:"";width:13px;height:13px;border-radius:50%;background:var(--p)}
-.tally .bad{grid-column:1/-1;min-height:0;margin:-8px 0 6px 22px}
+.tally .bad{grid-column:1/-1;white-space:normal;min-height:0;margin:-8px 0 6px 22px}
 .tally .link{margin:0}
 .note{color:var(--soft);font-size:15px}
 .big+.acts{margin-top:8px}
@@ -301,7 +335,7 @@ option{background:var(--card);color:var(--ink)}
 .plot svg{display:block;width:100%;height:96px;background:var(--tile);border-radius:7px}
 .plot path{fill:none;stroke:var(--p,var(--ink));stroke-width:1.6;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .plot .faint{stroke:var(--line);stroke-width:1}
-.log{font:13px/1.65 ui-monospace,"SF Mono",Menlo,Consolas,monospace;max-height:230px;overflow:auto;background:var(--tile);border-radius:7px;padding:10px 12px}
+.log{font:13px/1.65 ui-monospace,"SF Mono",Menlo,Consolas,monospace;height:230px;overflow:auto;background:var(--tile);border-radius:7px;padding:10px 12px}
 .log div{padding-left:3.9em;text-indent:-3.9em;overflow-wrap:anywhere}
 .log span{color:var(--soft);display:inline-block;width:3.9em;text-indent:0}
 .acts{display:flex;gap:8px;flex-wrap:wrap}
@@ -327,9 +361,10 @@ option{background:var(--card);color:var(--ink)}
 .ops dd code{color:var(--ink);margin-right:8px}
 .ops pre{font:13px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--tile);border-radius:8px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:12px}
 #record .note,.ops dl+pre{margin-top:12px}
-.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:8px 14px;font-size:15px}
+.keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px 14px;font-size:15px}
 .keys div{display:flex;align-items:center;gap:9px;line-height:1.2}
-.keys .cell{flex:none;width:56px;height:28px;border-radius:5px;--p:var(--A);font-size:14px}
+.keys .cell{flex:none;width:82px;height:36px;border-radius:5px;--p:var(--A);font-size:14px}.keys .bad span{gap:5px}.keys .bad b{font-size:14px}
+.keys .run span{bottom:11px;font-size:14px}.keys .run::before{bottom:7px;height:6px}
 #times p{margin:0 0 5px}
 .lanes3{display:grid;grid-template-columns:3.9em minmax(0,1fr);gap:3px 10px;align-items:center;margin-bottom:12px}
 .lanes3>small{white-space:nowrap}
@@ -352,13 +387,13 @@ option{background:var(--card);color:var(--ink)}
 .sketch small{color:#b4c3bb;white-space:nowrap}
 .sketch :focus-visible{outline-color:var(--look)}
 
-#tip,#toast{position:fixed;z-index:50;background:#15201a;color:#fff;border-radius:6px;font-size:14px;pointer-events:none}
+#tip,#toast{position:fixed;z-index:50;background:var(--ink);color:var(--card);border-radius:6px;font-size:14px;pointer-events:none}
 #tip{padding:4px 9px;transform:translate(-50%,-100%);width:max-content;max-width:min(460px,calc(100vw - 16px));overflow-wrap:anywhere}
 #toast{left:50%;bottom:72px;transform:translateX(-50%);padding:11px 16px;max-width:calc(100vw - 32px);overflow-wrap:anywhere}
 
 /* ---------- narrower windows: the two halves stack, nothing is dropped ---------- */
 @media(max-width:1080px){
-  .board{--r:52px;--h:52px;grid-template-columns:112px minmax(0,1fr) 40px}
+  .board{--r:52px;--h:52px;grid-template-columns:126px minmax(0,1fr) 40px}
   .busy .board{--r:50px}
   .joint .row::before{display:none}
   .two{display:block;margin-top:14px;padding-left:10px}
@@ -371,6 +406,7 @@ option{background:var(--card);color:var(--ink)}
 @media(max-width:1200px){
   .ops{grid-template-columns:minmax(0,390px) minmax(0,1fr)}
   #flow{grid-column:1;grid-row:1/3}#facts{min-height:300px}#times{grid-column:1/-1}
+  #flow>code,#flow>small{padding:1px 4px}
 }
 @media(max-width:860px){
   .ops{grid-template-columns:minmax(0,350px) minmax(0,1fr);gap:24px 30px}
@@ -379,17 +415,18 @@ option{background:var(--card);color:var(--ink)}
   .ops{grid-template-columns:minmax(0,1fr);padding:20px 12px}#flow{grid-row:auto}#facts{min-height:0}
 }
 @media(max-width:680px){
-  .board{padding:36px 12px 10px 6px;grid-template-columns:66px minmax(0,1fr);border-radius:12px}
+  .board{padding:36px 12px 10px 6px;grid-template-columns:70px minmax(0,1fr);border-radius:12px}
   #what p{position:absolute;bottom:calc(100% + 3px);left:8px;display:flex;align-items:baseline;gap:8px;white-space:nowrap}
   .wide{display:none}.adc{height:46px}.adc .nm{margin-left:6px}
-  .dot{width:28px}.nm{padding:3px 0 3px 4px}.nm small{letter-spacing:-.04em}
-  .cell.need span{white-space:normal;line-height:1.05;text-align:center}
+  .go{justify-content:flex-start}.news{text-align:left}p.news{min-width:0}
+  .nm{padding:3px 0 3px 2px;margin-right:0}.nm small{letter-spacing:-.04em}
+  .name .sw{width:34px}.name .sw::before{left:1px}.name .sw::after{left:5px}
   .nm small{line-height:1.05}
   .rec{min-width:min(60px,100%/var(--m) - 3px)}.rh{padding:0 2px 0 4px;font-size:13px}
   .joint{position:absolute;left:8px;top:36px;width:52px}.joint .row{display:none}
   .two{display:none}
   .pipes{grid-column:1/-1;padding-left:6px;display:grid;grid-auto-flow:column;grid-template:26px repeat(6,46px)/82px;grid-auto-columns:minmax(0,1fr);gap:3px}
-  .pipes .hd,.pipes .row{display:contents}
+  .pipes .hd,.pipes .row{display:contents}.pipes .hd i{display:block}
   .sh{text-align:left;padding:0 10px}.sh:first-of-type{border-radius:10px 5px 5px}.sh:last-of-type{border-radius:5px 5px 5px 10px}
   .who{display:grid;place-items:center;font-weight:600;color:var(--p)}
   .cell,.adc .cell{height:auto}.who+.cell{border-radius:10px 10px 3px 3px}.cell:last-child{border-radius:3px 3px 10px 10px}
@@ -399,14 +436,17 @@ option{background:var(--card);color:var(--ink)}
   .lane{grid-template-columns:57px minmax(0,1fr) 76px;gap:8px}
   .mid{left:calc(65px + (100% - 149px)*.5 - 2.5px)}
   .face .seg button{font-size:14px}
-  .mod header{position:relative;padding-right:44px}.mod header .x{position:absolute;right:0;top:0}
-  .title{width:5.4em!important}
+  .title{width:5.4em!important}.ses p{grid-template-columns:1fr 1fr}
   .sketch{gap:6px}.sketch .say{display:none}
 }
 @media(max-width:400px){
-  .cell span{font-size:15px}.cell.steps .base{font-size:13px}
+  .cell span{font-size:15px}
   .tally{gap:0 8px}.tally span{gap:6px}
 }
+/* words in small cells get shorter first, then only the bar or the mark is left */
+@container (max-width:84px){.cell u{display:none}}
+@container (max-width:72px){.cell.run span{font-size:13px}.cell.bad span,.cell.bad b{font-size:0}.cell.bad span{justify-content:center}}
+@container (max-width:56px){.cell span{font-size:13px}.cell.run span{font-size:0}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -414,6 +454,7 @@ option{background:var(--card);color:var(--ink)}
 <main id="app">
   <header class="top">
     <h1><button id="title" data-do="runs" aria-expanded="false"></button></h1>
+    <div class="back" id="back"></div>
     <div class="go" id="go"></div>
     <div class="runs" id="runs" hidden></div>
   </header>
@@ -445,7 +486,8 @@ option{background:var(--card);color:var(--ink)}
    Each brings its settings, its result, its log and the plot on the left.
    Every job keeps a small status file: what it was made from, with which
    settings. A cell is full when that file matches what is on screen, so
-   changing a setting empties exactly the cells that depend on it.
+   changing a setting marks exactly the cells that depend on it as old.
+   Nothing is deleted: change the setting back and they are full again.
    ===================================================================== */
 const $ = (q, r = document) => r.querySelector(q), $$ = (q, r = document) => [...r.querySelectorAll(q)];
 const esc = v => String(v).replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`);
@@ -453,7 +495,8 @@ const sum = a => a.reduce((x, y) => x + y, 0);
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const pad = n => String(n).padStart(2, '0');
 const many = n => Math.round(n).toLocaleString('en');
-const memo = f => { const m = new Map(); return (...a) => { const k = a.join('|'); if (!m.has(k)) m.set(k, f(...a)); return m.get(k) } };
+const memo = f => { const m = new Map(), g = (...a) => { const k = a.join('|'); if (!m.has(k)) m.set(k, f(...a)); return m.get(k) }; g.has = (...a) => m.has(a.join('|')); return g };
+const later = f => { if (later.list.push(f) === 1) requestAnimationFrame(function next() { later.list[0](); later.list.shift(); if (later.list.length) requestAnimationFrame(next) }) }; later.list = [];       // slow drawings, one per frame, so the page itself answers at once
 const random = key => {                       // repeatable noise, so nothing jumps on redraw
   let a = 7; for (const c of key) a = Math.imul(a ^ c.charCodeAt(), 16777619);
   return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296 }
@@ -466,26 +509,30 @@ const brief = m => m < 100 ? dur(m) : `${Math.round(m / 30) / 2} h`;
 const clock = s => { s = Math.round(s); return `${s / 3600 | 0}:${pad((s / 60 | 0) % 60)}:${pad(s % 60)}` };
 const day = (start, m) => { const [h, n] = start.split('-').map(Number), t = h * 60 + n + m; return `${pad(t / 60 | 0)}:${pad(Math.floor(t % 60))}` };
 const evening = m => { const t = 18 * 60 + m; return `${pad((t / 60 | 0) % 24)}:${pad(Math.floor(t % 60))}` };       // the simulated run starts at 18:00
+const json = JSON.stringify;
 const gb = x => x < 10 ? `${x.toFixed(1)} GB` : `${many(x)} GB`;
 const ico = d => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`;
-const TICK = ico('M2.5 8.5 6.5 12.5 13.5 4'), CLOSE = ico('M3 3 13 13M13 3 3 13'), LEFT = ico('M10.5 2.5 5 8l5.5 5.5'), RIGHT = ico('M5.5 2.5 11 8l-5.5 5.5');
+const TICK = ico('M2.5 8.5 6.5 12.5 13.5 4'), CLOSE = ico('M3 3 13 13M13 3 3 13'), LEFT = ico('M10.5 2.5 5 8l5.5 5.5'), RIGHT = ico('M5.5 2.5 11 8l-5.5 5.5'), UNDO = ico('M5.6 2.6 2.4 5.8 5.6 9M2.6 5.8h6.6a3.9 3.9 0 0 1 0 7.8H5.4'), REDO = ico('M10.4 2.6l3.2 3.2L10.4 9M13.4 5.8H6.8a3.9 3.9 0 0 0 0 7.8h3.8');
 
 /* ---------- sample sessions ---------- */
 const session = o => ({
-  t: 0, clock: 0, count: 0, kept: {}, sent: {}, fail: null, skips: [], mute: [], off: [], skip: {}, recs: [], probes: [], units: {}, seed: o.name,
+  recs: [], probes: [], units: {}, base: {}, skips: [], mute: [], seed: o.name,                                    // what was recorded
+  off: [], skip: {}, own: {}, names: { 1: 'camera', 4: 'screen', 5: 'reward', 6: 'wheel' }, cut: {},               // your choices
+  sort: 1, sorts: 1, tags: { 1: 'main' },
   set: {
-    join: { workers: 4, chunk: 2, hz: 1250 },
-    sort: { name: 'main', first: 9, second: 8, drift: 1, apart: 0, more: {} },
+    join: { hz: 1250, more: {} },
+    sort: { first: 9, second: 8, drift: 1, apart: 0, more: {} },
     measure: { on: 1, spikes: 1, place: 1, quality: 1, shape: 1, pairs: 1 },
-    copy: { on: 1, to: '/mnt/lab-storage/wheel-maze', mode: 'newer' }
-  }, ...o
+    copy: { on: 1, to: '/mnt/lab-storage/wheel-maze', joined: 1 }
+  },
+  kept: {}, last: {}, books: {}, phy: {}, sent: {}, count: 0,                                                       // the results
+  t: 0, clock: 0, begun: {}, redo: [], fail: null, grace: null, back: [], ahead: [], was: '', ...o                  // the run, and undo
 });
 const rec = (name, min, folder) => ({ id: name, name, min, folder, out: 0 });
 const LOW = { shanks: [0, 1, 2, 3], rows: 48 }, TALL = { shanks: [1, 2], rows: 96 };
 const blank = () => session({ name: 'New session', day: '', layout: { A: LOW, B: TALL }, units: { A: [289, 77, 13], B: [330, 95, 20] } });
 const state = {
-  version: 3, cur: 's3', project: '/data/wheel-maze', win: 4, ops: null, open: { probe: null, rec: null, op: null }, face: null, unit: {},
-  names: { 1: 'camera', 4: 'screen', 5: 'reward', 6: 'wheel' }, cut: {}, input: null, quiet: false,              // the ADC inputs belong to the rig, so one set of names serves every session
+  version: 4, cur: 's3', line: [], project: '/data/wheel-maze', win: 4, ops: null, open: { probe: null, rec: null, op: null }, face: null, only: null, unit: {}, input: null, quiet: false,
   ses: {
     s3: session({
       name: 'sub-012 ses-03', day: '18 Nov', probes: ['A', 'B', 'C'], layout: { A: LOW, B: LOW, C: TALL }, skip: { A: [137], C: [61, 62] },
@@ -514,87 +561,135 @@ const used = s => s.recs.filter(r => !r.out);
 const length = s => sum(used(s).map(r => r.min));
 const startOf = (s, r) => sum(used(s).slice(0, used(s).indexOf(r)).map(x => x.min));
 const size = (s, p) => length(s) * (p === 'ADC' ? 12 * 30300.5 : 384 * 30000) * 2 * 60 / 1e9;
-const HEFT = { join: size, eeg: (s, p) => size(s, p) * s.set.join.hz / 30000, sort: () => 25, align: () => .1, templates: () => .1, spikes: () => .2, pairs: () => .1, place: () => 0, quality: () => 0, shape: () => 0 };   // GB each job writes
-const keeps = (s, p) => sum(Object.keys(HEFT).filter(j => wants(s, j, p)).map(j => HEFT[j](s, p)));
-const root = (s, kind) => {                   // the standard folder; the joined files are shared by every sort of the session
+const HEFT = { sync: () => 0, join: size, eeg: (s, p) => size(s, p) * s.set.join.hz / 30000, sort: () => 25, align: () => .1, templates: () => .1, spikes: () => .2, pairs: () => .1, place: () => 0, quality: () => 0, shape: () => 0 };   // GB each job writes
+const keeps = (s, p, list = Object.keys(HEFT)) => sum(list.filter(j => wants(s, j, p)).map(j => HEFT[j](s, p)));
+const root = (s, kind) => {                   // the standard folder; every sort of the session reads the same joined files
   const id = s.name.trim().split(/\s+/), at = `${id.join('/')}_date-${(s.recs[0]?.folder || '').slice(0, 10).replace(/-/g, '')}/ephys/`;
-  return `${state.project}/${kind === 'raw' ? 'rawdata/' + at : `derivatives/${at}${id.join('_')}_${kind === 'joined' ? 'joined' : 'sorting-' + s.set.sort.name}/`}`;
+  return `${state.project}/${kind === 'raw' ? 'rawdata/' + at : `derivatives/${at}${id.join('_')}_${kind === 'joined' ? 'joined' : 'sorting-' + s.tags[s.sort]}/`}`;
 };
+
+/* ---------- settings nobody needs at first: hidden until you change one. The ones in FAST change how long it takes, never the result ---------- */
+const MORE = {
+  join: { workers: 4, chunk_seconds: 2 },
+  sort: { clear_cache: 'no', batch_size: 60000, highpass_cutoff: 300, whitening_range: 32, artifact_threshold: 'inf', nearest_chans: 10, nearest_templates: 100, dminx: 32, min_template_size: 10, max_channel_distance: 32, Th_single_ch: 6, cluster_downsampling: 20, duplicate_spike_ms: .25 }
+}, FAST = ['workers', 'chunk_seconds', 'clear_cache'];
+const tuned = (s, p) => { const { more, ...a } = s.set.sort, { more: b, ...c } = s.own[p] || {}; return { ...a, ...c, more: { ...more, ...b } } };        // the settings of all probes, plus what this one has of its own
 
 /* ---------- measurements: SpikeInterface keeps each one in its own folder, so each is a job of its own and switching one on later adds only that one ----------
    Times are from a test with a full-size file, 384 channels and 312 units, on 4 cores. Two of them read the whole recording, the others take seconds. */
-const read = s => Math.max(size(s, 'A') / 24, length(s) * .56 / Math.max(1, s.set.join.workers));
+const read = s => Math.max(size(s, 'A') / 24, length(s) * .56 / Math.max(1, +(s.set.join.more.workers ?? 4) || 1));
 const MEASURE = {
-  templates: { name: 'Templates', says: 'mean waveform of each unit, the rest builds on it', short: 'Template', ext: ['random_spikes', 'noise_levels', 'templates'], needs: [], minutes: read },
-  spikes: { name: 'Every spike', says: 'amplitude and position', short: 'Spikes', ext: ['spike_amplitudes', 'spike_locations'], needs: ['templates'], minutes: read },
+  templates: { name: 'Templates', says: 'mean waveform of each unit, the rest builds on it', short: 'Template', ext: ['random_spikes', 'noise_levels', 'templates'], needs: ['join'], minutes: read },
+  spikes: { name: 'Every spike', says: 'amplitude and position', short: 'Spikes', ext: ['spike_amplitudes', 'spike_locations'], needs: ['join', 'templates'], minutes: read },
   place: { name: 'Unit position', says: 'from its template', short: 'Place', ext: ['unit_locations'], needs: ['templates'], minutes: s => length(s) * .0005 },
   shape: { name: 'Shape', says: 'width, peak to trough', short: 'Shape', ext: ['template_metrics'], needs: ['templates'], minutes: s => length(s) * .0002 },
   pairs: { name: 'Correlograms', says: 'within and between units', short: 'Pairs', ext: ['correlograms'], needs: [], minutes: s => length(s) * .006 },
   quality: { name: 'Quality', says: 'noise, refractory period, lost spikes', short: 'Quality', ext: ['quality_metrics'], needs: ['templates', 'spikes'], minutes: s => length(s) * .003 }
 };
 
-/* ---------- jobs: what each one needs first, what keeps it busy, how long it takes, and which settings change its result ---------- */
+/* ---------- jobs: what each one reads, what keeps it busy, how long it takes, and which settings change its result ---------- */
 const JOB = {
-  join: { needs: [], lane: 'disk', shared: true, minutes: (s, p) => size(s, p) / 24, made: s => used(s).map(r => r.id).join() },
-  eeg: { needs: ['join'], lane: 'disk', shared: true, minutes: (s, p) => size(s, p) / 24, made: s => s.set.join.hz },
+  sync: { needs: [], auto: true, made: (s, p) => p === 'ADC' ? json([s.names, s.cut]) : '' },                        // about a minute, runs by itself when recordings arrive
+  join: { needs: [], lane: 'disk', minutes: (s, p) => size(s, p) / 24, made: () => '' },
+  eeg: { needs: ['join'], lane: 'disk', minutes: (s, p) => size(s, p) / 24, made: s => s.set.join.hz },
   sort: {
-    needs: ['join'], lane: 'gpu', minutes: s => length(s) * 1.16 * (s.set.sort.drift > 1 ? 1.12 : s.set.sort.drift ? 1 : .8) * (s.set.sort.apart ? 1.2 : 1),
-    made: (s, p) => { const { first, second, drift, apart, more } = s.set.sort; return JSON.stringify([first, second, drift, apart, more, s.skip[p] || []]) }
+    needs: ['join'], lane: 'gpu', minutes: (s, p) => { const { drift, apart, more } = tuned(s, p); return length(s) * 1.16 * (drift > 1 ? 1.12 : drift ? 1 : .8) * (apart ? 1.2 : 1) * (/^(y|t|1|on)/i.test(more.clear_cache) ? 1.1 : 1) },
+    made: (s, p) => { const { more, ...a } = tuned(s, p); return json([a, Object.entries(more).filter(([f, v]) => !FAST.includes(f) && String(v) !== String(MORE.sort[f])).sort(), s.skip[p] || []]) }
   },
-  ...Object.fromEntries(Object.entries(MEASURE).map(([j, m]) => [j, { needs: ['sort', ...m.needs], lane: 'cpu', minutes: m.minutes, made: () => '' }])),
-  align: { needs: ['sort'], minutes: () => .25, made: () => '' },
+  ...Object.fromEntries(Object.entries(MEASURE).map(([j, m]) => [j, { needs: ['sort', ...m.needs], lane: 'cpu', minutes: m.minutes, made: (s, p, id) => s.phy[id('sort', p)] || 0 }])),       // units merged or split in phy
+  align: { needs: ['sort', 'eeg', 'sync'], minutes: () => .25, made: () => '' },
   copy: {
-    needs: ['join', 'eeg', 'sort', ...Object.keys(MEASURE), 'align'], lane: 'net', made: s => s.set.copy.to,
-    minutes: (s, p, all) => Math.max(.4, sum(needs(s, 'copy', p).map(n => !all && s.set.copy.mode === 'newer' && good(s, n, p) && s.sent[key(s, n, p) + s.set.copy.to] === s.kept[key(s, n, p)].id ? 0 : HEFT[n](s, p))) / 14.72)
+    needs: ['sync', 'join', 'eeg', 'sort', ...Object.keys(MEASURE), 'align'], lane: 'net', made: (s, p, id) => json([s.set.copy.to, p === 'ADC' ? 0 : s.phy[id('sort', p)] || 0]),
+    minutes: (s, p, id, due) => Math.max(.4, sum(needs(s, 'copy', p).map(n => due && s.sent[address(s, id, n, p)] && !(due.sort && (n === 'sort' || JOB[n].needs.includes('sort'))) ? 0 : HEFT[n](s, p))) / 14.72)          // only what is new
   }
 };
-const wants = (s, j, p) => (p === 'ADC' ? j === 'join' || j === 'copy' : live(s).includes(p)) && (j === 'eeg' ? !!s.set.join.hz : j === 'copy' ? !!s.set.copy.on : MEASURE[j] ? !!(s.set.measure.on && (j === 'templates' || s.set.measure[j])) : true);
-const needs = (s, j, p) => JOB[j].needs.filter(n => wants(s, n, p));
-const key = (s, j, p) => j + p + (JOB[j].shared ? '' : '@' + s.set.sort.name);    // a second sort name keeps its own results next to the first
-const good = (s, j, p) => { const r = s.kept[key(s, j, p)]; return !!r && r.made === JOB[j].made(s, p) && needs(s, j, p).every(n => good(s, n, p) && r.from[n] === s.kept[key(s, n, p)].id) };
+const asked = (s, j, p) => (p !== 'ADC' || ['sync', 'join', 'copy'].includes(j)) && (j === 'eeg' ? !!s.set.join.hz : j === 'copy' ? !!s.set.copy.on : MEASURE[j] ? !!(s.set.measure.on && (j === 'templates' || s.set.measure[j])) : true);
+const wants = (s, j, p) => (p === 'ADC' || live(s).includes(p)) && asked(s, j, p);
+const needs = (s, j, p) => JOB[j].needs.filter(n => asked(s, n, p) && (j !== 'copy' || n !== 'join' || s.set.copy.joined));
 
-/* The run: every job starts as soon as what it needs is there and its part of the computer is free.
+/* ---------- recipes: a result is known by what it was made from. Same recordings, channels and settings, same recipe, so the same result.
+   That is all a cell compares. Take a change back and its result is back; joining the same recordings again changes nothing after it.
+   Only a sort also has a number, because sorting twice does not give the same units twice. ---------- */
+const stamp = t => { let a = 7, b = 11; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677) } return (a >>> 0).toString(36) + (b >>> 0).toString(36) };
+const recipes = s => {
+  const known = {}, from = used(s).map(r => r.id).join(), id = (j, p) => known[j + p] ??= stamp([j, p, from, JOB[j].made(s, p, id), ...needs(s, j, p).map(n => id(n, p) + (n === 'sort' ? '.' + (s.kept[id(n, p)]?.n || 0) : ''))].join('|'));
+  return id;
+};
+const address = (s, id, n, p) => s.set.copy.to + id(n, p) + (n === 'sort' ? s.kept[id(n, p)]?.n : '');               // one result at one place, so it is sent there once
+const got = (s, p) => {                        // units, good units and drift. Another recipe finds other units; two units merged in phy are one
+  const id = recipes(s)('sort', p), less = s.phy[id] || 0, [n, good, top] = s.units[p]; if (s.base[p] === id) return [n - less, good - less, top];
+  const g = random(id), f = .86 + g() * .24; return [Math.round(n * f) - less, Math.round(good * f * (.9 + g() * .16)) - less, Math.max(8, Math.round(top * (.85 + g() * .4)))];
+};
+
+/* The run: every job starts as soon as what it reads is there and its part of the computer is free.
    Finished jobs are skipped. `machines` is the number of computers, shared out by probe; `all` starts from nothing. */
 const plan = (s, machines = 1, all = false) => {
-  const busy = {}, cell = {}; let total = 0;
+  const id = recipes(s), busy = {}, cell = {}, todo = []; let total = 0;
   const fit = (n, ready, m) => {               // the first gap that is long enough
     const list = busy[n] ||= []; let at = ready; for (const [a, b] of list) { if (at + m <= a) break; at = Math.max(at, b) }
     list.push([at, at + m]); list.sort((x, y) => x[0] - y[0]); return at;
   };
-  rows(s).forEach((p, i) => { for (const j in JOB) if (wants(s, j, p)) {
-    if (!all && good(s, j, p)) { const r = s.kept[key(s, j, p)]; cell[j + p] = { j, p, kept: true, from: 0, to: 0, at: r.at, m: r.took }; continue }
-    const m = JOB[j].minutes(s, p, all), ready = Math.max(0, ...needs(s, j, p).map(n => cell[n + p].to)), from = JOB[j].lane ? fit(JOB[j].lane + i % machines, ready, m) : ready;
-    cell[j + p] = { j, p, from, to: from + m, at: s.clock + from, m }; total = Math.max(total, from + m);
-  } });
+  rows(s).forEach((p, i) => {
+    const J = Object.keys(JOB).filter(j => !JOB[j].auto && wants(s, j, p)), due = {}, has = j => s.kept[id(j, p)];
+    for (const j of J) due[j] = all || !has(j) || s.redo.includes(id(j, p)) || !!(due.sort && JOB[j].needs.includes('sort'));
+    due.join ||= !!has('join')?.gone && J.some(j => due[j] && needs(s, j, p).includes('join') && !(j === 'copy' && s.sent[address(s, id, 'join', p)]));       // a deleted joined file is made again only when a step reads it
+    for (const j of J) {
+      const r = has(j), c = cell[j + p] = { j, p, id: id(j, p) }; if (!due[j]) { Object.assign(c, { kept: true, gone: !!r.gone, from: 0, to: 0, at: r.at, m: r.took }); continue }
+      const b = all ? null : s.begun[c.id]; c.m = JOB[j].minutes(s, p, id, all ? null : due); c.had = b ? Math.min(b.m, c.m) : 0; if (b) c.at = b.at; todo.push([c, i, !!b]);
+    }
+  });
+  for (const [c, i, b] of [...todo.filter(q => q[2]), ...todo.filter(q => !q[2])]) {                                  // what is running goes on, everything else is planned around it
+    const left = c.m - c.had, ready = b ? 0 : Math.max(0, ...needs(s, c.j, c.p).map(n => cell[n + c.p]?.to || 0)), lane = JOB[c.j].lane; c.from = lane ? fit(lane + i % machines, ready, left) : ready; c.to = c.from + left; c.at ??= s.clock + c.from; total = Math.max(total, c.to);
+  }
   return { cell, total };
 };
 const today = s => {                           // the same jobs in the order run_script.py works now: one after the other, sync near the end
-  let at = 0, sync = 0; const cell = {};
-  for (const j of ['join', 'sort', 'eeg', 'align', 'copy']) { if (j === 'align') sync = at; for (const p of rows(s)) if (wants(s, j, p)) { const m = JOB[j].minutes(s, p, true); cell[j + p] = { j, p, from: at, to: at += m, m } } }
+  let at = 0, sync = 0; const cell = {}, id = recipes(s);
+  for (const j of ['join', 'sort', 'eeg', 'align', 'copy']) { if (j === 'align') sync = at; for (const p of rows(s)) if (wants(s, j, p)) { const m = JOB[j].minutes(s, p, id); cell[j + p] = { j, p, from: at, to: at += m, m } } }
   return { cell, total: at, sync };
 };
 const jobState = (s, P, j, p) => {
   const c = P.cell[j + p]; if (!c) return null;
   if (s.fail && s.fail.j === j && s.fail.p === p) return { ...c, at: s.fail.at, is: 'failed', part: .42 };
-  return c.kept || s.t >= c.to ? { ...c, is: 'done', part: 1 } : s.t > c.from ? { ...c, is: 'run', part: (s.t - c.from) / c.m } : { ...c, is: 'wait', part: 0 };
+  return c.kept || s.t >= c.to ? { ...c, is: 'done', part: 1 } : s.t > c.from ? { ...c, is: 'run', part: (s.t - c.from + c.had) / c.m } : { ...c, is: 'wait', part: 0 };
 };
 const cellState = (s, P, k, p) => {            // one cell on the board; Join holds two jobs, the joined file and the EEG
-  if (k === 'sync') return { is: p === 'ADC' ? (plugged(s).length ? 'done' : 'wait') : live(s).includes(p) ? 'done' : 'off', part: p === 'ADC' && !plugged(s).length ? 0 : 1, m: 0, jobs: [] };
+  if (k === 'sync') return { is: p === 'ADC' ? (plugged(s).length ? 'done' : 'wait') : live(s).includes(p) ? 'done' : 'off', part: 1, m: 0, jobs: [] };
   const jobs = OP[k].jobs.map(j => jobState(s, P, j, p)).filter(Boolean), any = is => jobs.some(c => c.is === is), m = sum(jobs.map(c => c.m)); if (!jobs.length) return { is: 'off', jobs };
-  return { jobs, m, part: sum(jobs.map(c => c.part * c.m)) / m, is: any('failed') ? 'failed' : jobs.every(c => c.is === 'done') ? 'done' : any('run') ? 'run' : 'wait' };
+  return { jobs, m, part: sum(jobs.map(c => c.part * c.m)) / m, is: any('failed') ? 'failed' : jobs.every(c => c.is === 'done') ? 'done' : any('run') || (s.t > 0 && jobs.some(c => c.is === 'done' && !c.kept)) ? 'run' : 'wait' };
 };
-const status = (s, P) => !live(s).length || !used(s).length ? 'empty' : s.fail ? 'failed' : s.t >= P.total ? 'done' : s.t > 0 ? 'running' : Object.keys(s.kept).length ? 'partly' : 'ready';
+const status = (s, P) => !live(s).length || !used(s).length ? 'empty' : s.fail ? 'failed' : s.t > 0 && s.t < P.total ? 'running' : waits(s) ? 'waits' : s.t >= P.total ? 'done' : Object.values(P.cell).some(c => c.kept) ? 'partly' : 'ready';
+const waits = s => !(s.t > 0) && state.line.some(k => state.ses[k] === s);                                          // another session has the GPU now, or gives it back in a moment
+const queue = id => { const i = state.line.indexOf(id), before = state.line.slice(0, i < 0 ? 99 : i).map(k => state.ses[k]); return { before, at: before.length ? before[0].clock + sum(before.map(s => plan(s).total)) : 0 } };       // who comes before this session, and when they are done
 const still = s => status(s, plan(s)) !== 'running';
-const settle = s => {                          // the run stops here: finished jobs are kept, half-written ones are not
-  const P = plan(s);
-  for (const { j, p, kept, at, m } of Object.values(P.cell)) {
-    if (kept) continue; const id = key(s, j, p), is = jobState(s, P, j, p).is;
-    if (is === 'run') delete s.kept[id];
-    if (is !== 'done') continue;
-    const from = Object.fromEntries(needs(s, j, p).map(n => [n, s.kept[key(s, n, p)].id])); s.kept[id] = { id: ++s.count, made: JOB[j].made(s, p), from, at, took: m };
-    if (j === 'copy') for (const n in from) s.sent[key(s, n, p) + s.set.copy.to] = from[n];
+const lost = (s, P) => sum(Object.values(P.cell).map(c => jobState(s, P, c.j, c.p)).filter(c => c.is === 'run').map(c => c.part * c.m));       // what a stop would cost, in minutes
+const settle = (s, on = false) => {            // write down what is finished. `on`: the run goes on, so half-done jobs keep their time. Nothing is overwritten: an old result stays until the new one is complete
+  const P = plan(s), going = [];
+  for (const p of rows(s)) for (const j in JOB) {
+    const c = P.cell[j + p], is = c && !c.kept && jobState(s, P, j, p).is; if (is === 'run' && on) going.push(c); if (is !== 'done') continue;
+    const id = recipes(s), r = id(j, p); if (j === 'sort') delete s.phy[r]; s.kept[r] = { n: ++s.count, at: c.at, took: c.m, ...(j === 'sort' ? { good: got(s, p)[1] } : {}) }; s.last[j + p] = r;      // a new sort gives everything after it a new recipe
+    if (j === 'copy') { const now = recipes(s); for (const n of needs(s, j, p)) s.sent[address(s, now, n, p)] = 1 }
   }
-  s.clock += s.t; s.t = 0; s.fail = null;
+  const id = recipes(s); s.begun = Object.fromEntries(going.map(c => [id(c.j, c.p), { at: c.at, m: s.t - c.from + c.had }]));
+  s.redo = on ? s.redo.filter(r => Object.values(P.cell).some(c => c.id === r && s.t < c.to)) : []; s.clock += s.t; s.t = 0; s.fail = null; shelve(s);
+};
+
+/* ---------- sorts: one is a set of choices with a name, the name of its folder. A finished one is never overwritten.
+   Choose something else and you get a new one next to it; choose the same again and the old one is back. ---------- */
+const shelve = s => {                          // from its first own result on, a sort is in the list
+  const id = recipes(s), at = s.probes.map(p => [p, id('sort', p)]).filter(([, r]) => s.kept[r]), others = Object.keys(s.books).filter(k => +k !== s.sort).map(k => s.books[k].at);
+  if (at.some(([p, r]) => !others.some(b => b[p] === r))) s.books[s.sort] = { at: Object.fromEntries(at), was: json({ recs: used(s).map(r => r.id), skip: s.skip, own: s.own, sort: s.set.sort }) };
+};
+const free = (s, name) => { const all = Object.values(s.tags), base = name.replace(/-\d+$/, ''); let n = 2; while (all.includes(`${base}-${n}`)) n++; return `${base}-${n}` };
+const follow = s => {                          // the name follows the choices
+  const id = recipes(s), fits = b => !!b && Object.entries(b.at).every(([p, r]) => r === id('sort', p)); if (fits(s.books[s.sort])) return;
+  const old = Object.keys(s.books).find(k => fits(s.books[k])), name = s.tags[s.sort]; if (!old && !s.books[s.sort]) return;        // no result yet, so it can still change
+  if (!s.books[s.sort]) delete s.tags[s.sort]; if (old) return void (s.sort = +old);
+  s.sort = ++s.sorts; s.tags[s.sort] = free(s, name);
+};
+const reopen = (s, k) => {                     // every choice as it was for that sort
+  const { recs, skip, own, sort } = JSON.parse(s.books[k].was), at = r => { const i = recs.indexOf(r.id); return i < 0 ? 99 : i }; if (!s.books[s.sort]) delete s.tags[s.sort];
+  s.recs.sort((a, b) => at(a) - at(b)); for (const r of s.recs) r.out = +!recs.includes(r.id); Object.assign(s, { skip, own, sort: +k }); s.set.sort = sort;
 };
 
 /* ---------- sync: chirps, compared one by one ---------- */
@@ -633,11 +728,11 @@ const beats = (s, r, n) => {                   // the pulses of input n during r
   if (q.rate) { const count = Math.floor(r.min * 60 * q.rate); return { count, on: i => .012 + i / q.rate, off: i => .012 + i / q.rate + q.long, at: t => clamp(Math.floor((t - .012 + 1e-6) * q.rate), -1, count - 1) } }
   const v = train(s.seed, r.id, n, r.min); return { count: v.length, on: i => v[i][0], off: i => v[i][1], at: t => { let a = -1, b = v.length; while (b - a > 1) { const m = a + b >> 1; v[m][0] <= t + 1e-6 ? a = m : b = m } return a } };
 };
-const cutAt = n => state.cut[n] ?? (GEAR[n]?.v || 0) / 2;                           // halfway between low and high, unless you moved it
-const found = (s, n) => { const q = GEAR[n], c = cutAt(n); return !q || q.slow || c > q.v * .97 ? 0 : c < .03 * q.v ? Math.round(length(s) * 60 * 4100) : sum(used(s).map(r => beats(s, r, n).count)) };
-const plugged = s => Object.keys(state.names).map(Number).filter(n => state.names[n].trim() && !GEAR[n]?.slow);             // the inputs whose pulses are saved
+const cutAt = (s, n) => s.cut[n] ?? (GEAR[n]?.v || 0) / 2;                          // halfway between low and high, unless you moved it
+const found = (s, n) => { const q = GEAR[n], c = cutAt(s, n); return !q || q.slow || c > q.v * .97 ? 0 : c < .03 * q.v ? Math.round(length(s) * 60 * 4100) : sum(used(s).map(r => beats(s, r, n).count)) };
+const plugged = s => Object.keys(s.names).map(Number).filter(n => s.names[n].trim() && !GEAR[n]?.slow);             // the inputs whose pulses are saved
 const dead = s => plugged(s).filter(n => !found(s, n));
-const verdict = (s, n) => { const c = found(s, n), q = GEAR[n], name = state.names[n]?.trim(); return !n ? ['Used by Sync', ''] : q?.slow ? ['Moves slowly, no pulses', ''] : c ? [`${many(c)} pulses${q.rate && c < 1e7 && cutAt(n) > .03 * q.v ? `, ${q.rate} per s` : ''}`, ''] : [q || name ? 'No pulses' : 'Empty', name ? 'bad' : ''] };
+const verdict = (s, n) => { const c = found(s, n), q = GEAR[n], name = s.names[n]?.trim(); return !n ? ['Used by Sync', ''] : q?.slow ? ['Moves slowly, no pulses', ''] : c ? [`${many(c)} pulses${q.rate && c < 1e7 && cutAt(s, n) > .03 * q.v ? `, ${q.rate} per s` : ''}`, ''] : [q || name ? 'No pulses' : 'Empty', name ? 'bad' : ''] };
 const signed = (v, d = 0) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(d)}`;
 
 /* ---------- small drawings ---------- */
@@ -653,13 +748,12 @@ const PLOT = {
 const plotOf = (s, P) => {                      // the open operation if it has results, else the last one that does
   const k = state.ops?.k || state.open.op?.k, has = k => live(s).some(p => cellState(s, P, k, p).is === 'done'); return PLOT[k] && has(k) ? k : has('sort') ? 'sort' : 'sync';
 };
-function strip(s, p, r, k, ready) {
-  if (p === 'ADC') {                           // all times are ADC time, so its row is the ruler; look at one input and its pulses show here too
-    const a = startOf(s, r), n = lane(), q = GEAR[n], X = m => (m - a) / r.min * 100, t = []; for (let m = Math.floor(a / 10) * 10 + 10; m < a + r.min; m += 10) t.push(m);
-    const b = n ? beats(s, r, n) : null, busy = q?.rate || q?.slow, rug = !n ? '' : busy ? 'M0 100V56H1000V100' : Array.from({ length: b.count }, (_, i) => `M${(b.on(i) / r.min / .06).toFixed(1)} 100V56`).join('');
-    return `<svg ${VB}><path d="${t.filter(m => !n || !(m % 60)).map(m => `M${(X(m) * 10).toFixed(1)} ${n ? 50 : 100}V${m % 60 ? 74 : 40}`).join('')}"/>${rug ? `<path class="rug ${busy ? 'solid' : ''}" d="${rug}"/>` : ''}</svg>` + t.filter(m => m % 60 === 0).map(m => `<small style="left:${X(m)}%">${m / 60} h</small>`).join('');
+function strip(s, p, r, k) {
+  if (p === 'ADC') {                           // all times are ADC time, so its row is the time axis; look at one input and its pulses stand below it
+    const a = startOf(s, r), n = lane(), q = GEAR[n], X = m => (m - a) / r.min * 100, t = []; for (let m = Math.ceil(a / 10) * 10; m < a + r.min; m += 10) t.push(m);
+    const b = n ? beats(s, r, n) : null, busy = q?.rate || q?.slow, rug = !n ? '' : busy ? 'M0 100V68H1000V100' : Array.from({ length: b.count }, (_, i) => `M${(b.on(i) / r.min / .06).toFixed(1)} 100V68`).join('');
+    return `<svg ${VB}><path class="rule" d="M0 42H1000${t.map(m => `M${(X(m) * 10).toFixed(1)} 42V${m % 60 ? 51 : 60}`).join('')}"/>${rug ? `<path class="rug ${busy ? 'solid' : ''}" d="${rug}"/>` : ''}</svg>` + t.filter(m => m % 60 === 0).map(m => `<small style="left:clamp(${m ? 14 : 8}px,${X(m).toFixed(2)}%,100% - 14px)">${m ? m / 60 + ' h' : 0}</small>`).join('');
   }
-  if (!ready) return '';
   const rings = y => skipped(s, p, r).map(q => `<i class="gap" style="left:${when(q.n) / r.min / .6}%;top:${y(when(q.n))}%"></i>`).join('');
   if (k === 'sync') { if (silent(s, p, r)) return '<b>no pulses</b>'; const v = wander(s.seed, p, r.id, r.min); return `<svg ${VB}><path class="zero" d="M0 50H1000"/><path d="${line(v, 66)}"/></svg>` + rings(t => 50 - v[Math.floor(t / 20)] * 66) }
   if (k === 'align') {                         // the worst pulse of every 20 s, as in the first plan
@@ -667,8 +761,8 @@ function strip(s, p, r, k, ready) {
     for (let i = 0; i < n; i++) { let w = 0; for (let j = Math.floor(i / n * e.length); j < Math.floor((i + 1) / n * e.length); j++) w = Math.max(w, Math.abs(e[j])); d += `M${((i + .5) / n * 1000).toFixed(1)} ${(100 - w).toFixed(1)}h0` }
     return `<svg ${VB}><path class="dots" d="${d}"/></svg>`;
   }
-  const mine = k === 'measure' && p === measuredProbe(s), l = s.layout[p];
-  return `<i class="cloud ${k === 'measure' ? 'back' : ''}" style="--pic:url(${cloud(s.seed, p, r.id, r.min, startOf(s, r), length(s), s.units[p][0], s.units[p][1], l.shanks.length, l.rows, s.units[p][2])})"></i>` + (mine ? `<svg ${VB}><path class="one" d="${track(s, p, r, chosen(s, p))}"/></svg>` : '');
+  const mine = k === 'measure' && p === measuredProbe(s), l = s.layout[p], [n, good, top] = got(s, p), shot = [s.seed, p, r.id, r.min, startOf(s, r), length(s), n, good, l.shanks.length, l.rows, top];
+  return `<i class="cloud ${k === 'measure' ? 'back' : ''}" ${cloud.has(...shot) ? `style="--pic:url(${cloud(...shot)})"` : `data-shot="${esc(JSON.stringify(shot))}"`}></i>` + (mine ? `<svg ${VB}><path class="one" d="${track(s, p, r, chosen(s, p))}"/></svg>` : '');
 }
 
 const chirpAt = (r, at) => clamp(Math.floor((at - FIRST) / LOOP + 1e-6), 0, chirps(r) - 1);
@@ -702,7 +796,7 @@ const units = memo((ses, p, n, good, nsh) => { // the units of a probe, numbered
   const all = Array.from({ length: n }, (_, i) => { const layer = [.12, .3, .52, .74, .9][g() * 5 | 0]; return { k: g() * nsh | 0, x: g(), y: clamp(layer + bell(g) * .07, .01, .99), good: i < good } }).sort((a, b) => a.y - b.y);
   return all.map((u, id) => { const fast = h() < .2, amp = u.good ? log(85, 420) : log(38, 120), rate = fast ? log(9, 32) : log(.4, 9); return { ...u, id, fast, amp, rate, burst: !fast && h() < .6, snr: amp / between(9.5, 13), broken: u.good ? between(0, .4) : log(.8, 12), lost: u.good ? between(0, 5) : between(4, 35), width: fast ? between(.18, .3) : between(.44, .74) } });
 });
-const unitsOf = (s, p) => units(s.seed, p, s.units[p][0], s.units[p][1], s.layout[p].shanks.length);
+const unitsOf = (s, p) => units(s.seed, p, ...got(s, p).slice(0, 2), s.layout[p].shanks.length);
 const height = (s, p, u) => Math.round(u.y * s.layout[p].rows * 15 / 5) * 5;                                    // µm above the tip
 const moved = memo((ses, p, top) => { const g = random(ses + p + 'drift'); let y = 0; const w = Array.from({ length: 160 }, (_, i) => (y = y * .985 + bell(g) * 1.7) + 4 * Math.sin(i / 26 + g() * .2)), fit = top / Math.max(...w.map(Math.abs)); return w.map(x => x * fit) });       // how far the tissue moved along the probe, µm
 const cloud = memo((ses, p, id, min, from, all, n, good, nsh, rows, top) => {      // every spike as a dot, time across and depth up. Made once per recording, the page gives it its colour
@@ -716,7 +810,7 @@ const cloud = memo((ses, p, id, min, from, all, n, good, nsh, rows, top) => {   
   t.putImageData(o, 0, 0); return c.toDataURL();
 });
 const track = (s, p, r, u) => {                 // one unit in the same plot
-  const g = random(s.seed + p + r.id + u.id + 'track'), drift = moved(s.seed, p, s.units[p][2]), from = startOf(s, r), all = length(s), n = Math.round(r.min * clamp(u.rate * .9, 1.2, 6));
+  const g = random(s.seed + p + r.id + u.id + 'track'), drift = moved(s.seed, p, got(s, p)[2]), from = startOf(s, r), all = length(s), n = Math.round(r.min * clamp(u.rate * .9, 1.2, 6));
   return Array.from({ length: n }, () => { const m = g() * r.min; return `M${(m / r.min * 1000).toFixed(1)} ${clamp(100 - u.y * 100 - (drift[(from + m) / all * 159 | 0] + bell(g) * 4) / (s.layout[p].rows * 15) * 100, 3, 97).toFixed(1)}h0` }).join('');
 };
 function contactMap(s, p, found) {
@@ -729,13 +823,13 @@ function contactMap(s, p, found) {
   const marks = R > 60 ? [0, 500, 1000] : [0, 250, 500];
   return `<div class="map ${found ? 'found' : ''}" ${found ? `data-do="unit ${p}"` : ''} style="--p:var(--${p})"><svg viewBox="0 0 240 298" role="img" aria-label="Contacts of ${full(p)}">${o}</svg>${marks.map(m => `<small style="bottom:${(298 - top - H + m / 15 * pitch) / 298 * 100}%">${m || '0 µm'}</small>`).join('')}</div>`;
 }
-const disk = (s, free) => {
-  const mine = rows(s).filter(p => p === 'ADC' || live(s).includes(p)), all = sum(mine.map(p => keeps(s, p)));
-  return `<div><div class="disk" role="img" aria-label="${gb(all)} of ${gb(free)} free">${mine.map(p => `<i style="--p:var(--${p});width:${keeps(s, p) / free * 100}%" data-tip="${full(p)}, ${gb(keeps(s, p))}"></i>`).join('')}</div><p style="margin-top:6px"><b>${gb(all)}</b> <small>of ${gb(free)} free</small></p></div>`;
+const disk = (s, free, list) => {
+  const mine = rows(s).filter(p => p === 'ADC' || live(s).includes(p)), all = sum(mine.map(p => keeps(s, p, list)));
+  return `<div><div class="disk" role="img" aria-label="${gb(all)} of ${gb(free)} free">${mine.map(p => `<i style="--p:var(--${p});width:${keeps(s, p, list) / free * 100}%" data-tip="${full(p)}, ${gb(keeps(s, p, list))}"></i>`).join('')}</div><p style="margin-top:6px"><b>${gb(all)}</b> <small>of ${gb(free)} free</small></p></div>`;
 };
-const driftPlot = (s, p) => {
-  const top = s.units[p][2]; let x = 0; const cuts = used(s).slice(0, -1).map(r => `M${((x += r.min) / length(s) * 1000).toFixed(1)} 0V100`).join('');
-  return `<div class="plot" style="--p:var(--${p})"><svg ${VB}><path class="faint" d="M0 50H1000${cuts}"/><path d="${line(moved(s.seed, p, top), 1.7)}"/></svg><p style="margin-top:6px"><small>Drift within ${top} µm</small></p></div>`;
+const driftPlot = (s, p, known = true) => {
+  const top = got(s, p)[2]; let x = 0; const cuts = used(s).slice(0, -1).map(r => `M${((x += r.min) / length(s) * 1000).toFixed(1)} 0V100`).join('');
+  return `<div class="plot" style="--p:var(--${p})"><svg ${VB}><path class="faint" d="M0 50H1000${cuts}"/>${known ? `<path d="${line(moved(s.seed, p, top), 1.7)}"/>` : ''}</svg><p style="margin-top:6px"><small>Drift${known ? ` within ${top} µm` : ''}</small></p></div>`;
 };
 const histogram = (s, p) => {                   // how far every sync pulse lands from the ADC's
   const n = Array(14).fill(0); for (const r of synced(s, p)) for (const e of errs(s, p, r)) n[clamp(Math.floor((e + 70) / 10), 0, 13)]++; const top = Math.max(...n);
@@ -766,31 +860,47 @@ const unitView = (s, p) => {
   <div class="unit"><div class="form">${form(s, p, u)}</div>${has('pairs') ? auto(s, p, u) : ''}${has('spikes') ? sizes(s, p, u) : ''}</div>${n.length ? `<dl class="nums">${n.map(([a, b, c]) => `<div data-tip="${c}"><dt>${a}</dt><dd>${b}</dd></div>`).join('')}</dl>` : ''}`;
 };
 const files = list => `<div class="files">${list.map(([n, g, t]) => `<code>${n}</code><b>${g}</b><small>${t || ''}</small>`).join('')}</div>`;
-const mini = s => { const P = plan(s), R = rows(s), K = Object.keys(OP), w = 9, h = 6; return R.length ? `<svg width="${K.length * (w + 1)}" height="${R.length * (h + 1)}" aria-hidden="true">${R.map((p, y) => K.map((k, x) => { const { is } = cellState(s, P, k, p); return is === 'off' ? '' : `<rect x="${x * (w + 1)}" y="${y * (h + 1)}" width="${w}" height="${h}" rx="1" style="fill:${is === 'failed' || (k === 'sync' && mute(s, p).length) ? 'var(--wrong)' : is === 'done' ? `var(--${p})` : 'var(--line)'}"/>` }).join('')).join('')}</svg>` : '' };
 
 /* ---------- controls ---------- */
-const locked = k => { const s = S(), P = plan(s); return status(s, P) === 'running' && rows(s).some(p => ['done', 'run'].includes(cellState(s, P, k, p).is)) };
-const box = (k, f, label) => `<input type="number" min="0" data-k="${k}-${f}" data-set="${k} ${f}" value="${esc(S().set[k][f])}" aria-label="${label}" ${locked(k) ? 'disabled' : ''}>`;
-const num = (k, f, label) => `<div class="f"><span>${label}</span>${box(k, f, label)}</div>`;
-const text = (k, f, label) => `<label class="f"><span>${label}</span><input type="text" data-k="${k}-${f}" data-set="${k} ${f}" value="${esc(S().set[k][f])}" ${locked(k) ? 'disabled' : ''}></label>`;
-const seg = (k, f, label, opts) => `<div class="f"><span>${label}</span><div class="seg" role="group" aria-label="${label}">${opts.map(([v, t]) => `<button data-k="${k}-${f}-${v}" data-do="set ${k} ${f} ${v}" aria-pressed="${S().set[k][f] == v}" ${locked(k) ? 'disabled' : ''}>${t}</button>`).join('')}</div></div>`;
-const KS = { batch_size: 60000, highpass_cutoff: 300, whitening_range: 32, artifact_threshold: 'inf', nearest_chans: 10, nearest_templates: 100, dminx: 32, min_template_size: 10, max_channel_distance: 32, Th_single_ch: 6, cluster_downsampling: 20, duplicate_spike_ms: .25 };
-const others = () => {                        // every other Kilosort setting stays hidden until you change it
-  const own = S().set.sort.more, no = locked('sort') ? 'disabled' : '';
-  return Object.entries(own).map(([k, v]) => `<div class="f own"><code>${k}</code><input type="text" data-k="ks-${k}" data-ks="${k}" value="${esc(v)}" aria-label="${k}" ${no}><button class="x" data-do="drop ${k}" aria-label="Back to default" data-tip="Back to ${KS[k]}" ${no}>${CLOSE}</button></div>`).join('') +
-    `<select data-more data-k="more" aria-label="Other Kilosort settings" ${no}><option value="">Other settings</option>${Object.keys(KS).filter(k => !(k in own)).map(k => `<option value="${k}">${k}, ${KS[k]}</option>`).join('')}</select>`;
+const locked = (k, p) => { const s = S(), P = plan(s); return status(s, P) === 'running' && (p ? [p] : rows(s)).some(q => ['done', 'run'].includes(cellState(s, P, k, q).is)) };
+const stuck = k => !isOn(S(), k) || ((k === 'join' || k === 'sort') && locked(k, k === 'sort' && state.only)) ? 'disabled' : '';          // what the run has begun with stays as it is; everything else can change at any time
+const begun = k => {                            // locked settings say why, and which probe can still change
+  if (!stuck(k)) return ''; const only = k === 'sort' && state.only, [on, rest] = [true, false].map(v => live(S()).filter(p => locked('sort', p) === v).map(full).join(' and '));
+  return `<p class="note">${k === 'join' ? 'Join has begun.' : only ? full(only) + ' has begun.' : `${on} ${on.includes(' ') ? 'have' : 'has'} begun.${rest ? ` ${rest} can still change.` : ''}`}</p>`;
 };
+const val = (k, f) => k === 'sort' && state.only ? tuned(S(), state.only)[f] : S().set[k][f];
+const box = (k, f, label) => `<input type="number" min="0" data-k="${k}-${f}" data-set="${k} ${f}" value="${esc(val(k, f))}" aria-label="${label}" ${stuck(k)}>`;
+const text = (k, f, label) => `<label class="f"><span>${label}</span><input type="text" data-k="${k}-${f}" data-set="${k} ${f}" value="${esc(val(k, f))}" ${stuck(k)}></label>`;
+const seg = (k, f, label, opts) => `<div class="f"><span>${label}</span><div class="seg" role="group" aria-label="${label}">${opts.map(([v, t]) => `<button data-k="${k}-${f}-${v}" data-do="set ${k} ${f} ${v}" aria-pressed="${val(k, f) == v}" ${stuck(k)}>${t}</button>`).join('')}</div></div>`;
+const others = k => {                          // every other setting stays hidden until you change it
+  const own = k === 'sort' && state.only ? tuned(S(), state.only).more : S().set[k].more, no = stuck(k);
+  return Object.entries(own).map(([f, v]) => `<div class="f own"><code>${f}</code><input type="text" data-k="ks-${f}" data-ks="${k} ${f}" value="${esc(v)}" aria-label="${f}" ${no}><button class="x" data-do="drop ${k} ${f}" aria-label="Back to default" data-tip="Back to ${MORE[k][f]}" ${no}>${CLOSE}</button></div>`).join('') +
+    `<select data-more="${k}" data-k="more" aria-label="Other settings" ${no}><option value="">Other settings</option>${Object.keys(MORE[k]).filter(f => !(f in own)).map(f => `<option value="${f}">${f}, ${MORE[k][f]}</option>`).join('')}</select>`;
+};
+const toggle = (what, on, label, k, more = '') => `<button class="sw" role="switch" data-k="${k}" data-do="${what}" aria-checked="${!!on}" aria-label="${label}" data-tip="${on ? 'Leave out' : 'Use'} ${label}" ${more}></button>`;
 const path = (all, shown) => `<button class="path" data-k="path" data-do="folder" data-tip="${esc(all)}">${esc(shown)}</button>`;
 const shut = w => `<button class="x" data-k="x-${w}" data-do="close ${w}" aria-label="Close">${CLOSE}</button>`;
-const swap = (el, html) => {                   // redraw, but keep the focus and the text cursor where they are
-  const a = document.activeElement, k = el.contains(a) && a.dataset.k, at = k && a.type === 'text' ? a.selectionStart : null; el.innerHTML = html;
-  const b = k && $(`[data-k="${CSS.escape(k)}"]`, el); if (b) { b.focus({ preventScroll: true }); if (at !== null) b.setSelectionRange(at, at) }
+const blend = (to, from) => {                  // change only what differs: a button stays the same button while you press it, and what you are typing stays
+  const key = n => n.dataset?.k || n.dataset?.id, kept = new Map([...to.children].filter(key).map(n => [key(n), n])); let at = to.firstChild;
+  for (const n of [...from.childNodes]) {
+    const k = key(n); let m = k ? kept.get(k) : at; if (k) kept.delete(k); else while (m && (key(m) || m.nodeName !== n.nodeName)) m = m.nextSibling;
+    if (m?.nodeName !== n.nodeName) { to.insertBefore(n, at); continue } if (m === at) at = at.nextSibling; else to.insertBefore(m, at);
+    if (m.nodeType !== 1) { if (m.data !== n.data) m.data = n.data; continue }
+    for (const { name } of [...m.attributes]) if (!n.hasAttribute(name)) m.removeAttribute(name);
+    for (const { name, value } of n.attributes) if (m.getAttribute(name) !== value) { m.setAttribute(name, value); if (name === 'value') m.value = value }
+    blend(m, n);
+  }
+  while (at) { const next = at.nextSibling; at.remove(); at = next }
+};
+const swap = (el, html) => {                   // redraw, and keep the focus where it was
+  const t = document.createElement('template'), a = document.activeElement, k = el.contains(a) && a.dataset.k; t.innerHTML = html; blend(el, t.content);
+  if (k && document.activeElement !== a) $(`[data-k="${CSS.escape(k)}"]`, el)?.focus({ preventScroll: true });
 };
 const big = (v, t, bad) => `<p class="big ${bad || ''}">${v}<small> ${t}</small></p>`;
 
 /* ---------- operations: every one is the same module ----------
    name       column title
-   jobs       what it runs; `optional` operations have an on and off dot
+   jobs       what it runs; `optional` operations can be switched off
    file       what it writes
    before     what its panel shows until it starts: the few settings it needs
    during     how far it is, only from what the log really says
@@ -801,120 +911,158 @@ const PHASES = [['Drift', 'Drift correction', .28], ['Detect', 'Spikes from temp
 const phaseAt = part => { const i = part >= 1 ? 5 : PHASES.findIndex(f => part < f[2]), a = i ? PHASES[i - 1][2] : 0, f = i < 5 ? (part - a) / (PHASES[i][2] - a) : 0; return { i, f, says: i < 5 ? Math.floor(f * 100) + '%' : '' } };   // the last one prints no progress
 const share = c => big(Math.floor(c.part * 100) + '%', '') + `<div class="bar"><i style="width:${c.part * 100}%"></i></div>`;
 const wrote = (s, p) => files([['concat/', gb(size(s, p))], ...(wants(s, 'eeg', p) ? [['eeg.dat', gb(HEFT.eeg(s, p)), `${s.set.join.hz} Hz`]] : [])]);
+const WORD = { hz: 'decimate', first: 'threshold', second: 'second threshold', apart: 'shanks', to: 'folder', joined: 'joined files', spikes: 'every spike', place: 'unit position', pairs: 'correlograms' };
+const owns = o => Object.entries({ ...o, more: undefined, ...o.more }).filter(([, v]) => v !== undefined).map(([f, v]) => `${WORD[f] || f} ${({ drift: { 0: 'off', 1: 'rigid', 5: 'by depth' }, apart: { 0: 'together', 1: 'apart' } })[f]?.[v] ?? v}`).join(', ');      // the settings one probe has of its own, in words
 const OP = {
   sync: {
     name: 'Sync', file: () => 'sync_map.npy',
-    after: s => `<div class="tally"><small></small><small>Chirps</small><small>Off by up to</small>${live(s).map(p => { const lost = skipped(s, p).length, none = mute(s, p); return `<b style="--p:var(--${p})">${full(p)}</b><span>${many(sum(synced(s, p).map(chirps)) - lost)}${lost ? `<button class="link" data-do="jump ${p}">${lost} skipped</button>` : ''}</span><span>${within(s, p)} µs</span>${none.length ? `<span class="bad">No pulses in ${none.map(r => esc(r.name)).join(', ')}</span>` : ''}` }).join('')}<b style="--p:var(--ADC)">ADC</b><span style="grid-column:2/-1"><button class="link" style="margin-left:-8px" data-k="inputs" data-do="probe ADC">${plugged(s).map(n => esc(state.names[n])).join(', ') || 'Name its inputs'}</button></span></div>
+    after: s => `<div class="tally"><small></small><small>Chirps</small><small>Off by up to</small>${live(s).map(p => { const lost = skipped(s, p).length, none = mute(s, p); return `<b style="--p:var(--${p})">${full(p)}</b><span>${many(sum(synced(s, p).map(chirps)) - lost)}${lost ? `<button class="link" data-do="jump ${p}">${lost} skipped</button>` : ''}</span><span>${within(s, p)} µs</span>${none.length ? `<span class="bad">No pulses in ${none.map(r => esc(r.name)).join(', ')}</span>` : ''}` }).join('')}<b style="--p:var(--ADC)">ADC</b><span style="grid-column:2/-1"><button class="link" style="margin-left:-8px" data-k="inputs" data-do="probe ADC">${plugged(s).map(n => esc(s.names[n])).join(', ') || 'Name its inputs'}</button></span>${dead(s).length ? `<span class="bad">No pulses on ${dead(s).map(n => esc(s.names[n])).join(', ')}</span>` : ''}</div>
       <p class="note">The plot shows each probe’s clock drifting against the ADC. Every chirp corrects it.</p>`
   },
   join: {
     name: 'Join', jobs: ['join', 'eeg'], file: p => `${dir(p)}/concat/`,
-    before: s => disk(s, 1800) + num('join', 'workers', 'Workers') + seg('join', 'chunk', 'Chunk', [[1, '1 s'], [2, '2 s'], [5, '5 s']]) + seg('join', 'hz', 'Decimate', [[0, 'Off'], [1000, '1000'], [1250, '1250'], [2500, '2500 Hz']]),
-    during: (s, p, c) => share(c) + wrote(s, p), after: (s, p) => big(gb(HEFT.join(s, p) + (wants(s, 'eeg', p) ? HEFT.eeg(s, p) : 0)), 'on disk') + wrote(s, p),
+    before: s => disk(s, 1800) + seg('join', 'hz', 'Decimate', [[0, 'Off'], [1000, '1000'], [1250, '1250'], [2500, '2500 Hz']]) + others('join') + begun('join'),
+    during: (s, p, c) => share(c) + wrote(s, p),
+    after: (s, p, c) => c.jobs[0].gone ? big('Deleted', '') + '<p class="note">Join makes this file again when a step needs it.</p>' : big(gb(HEFT.join(s, p) + (wants(s, 'eeg', p) ? HEFT.eeg(s, p) : 0)), 'on disk') + wrote(s, p),
     log: { join: (s, p) => [[0, `Concatenating ${used(s).length} recordings → ${dir(p)}/concat`], [.02, `binary: ${used(s).length} recording(s) · ${p === 'ADC' ? 12 : 384} ch · ${p === 'ADC' ? '30.30' : '30'} kHz`], [1, 'concat completed']], eeg: (s, p) => [[0, `30 kHz → ${s.set.join.hz / 1000} kHz (factor=${30000 / s.set.join.hz})`], [1, `Saved → ${dir(p)}/eeg.dat`]] }
   },
   sort: {
     name: 'Sort', jobs: ['sort'], file: p => `${dir(p)}/kilosort/`,
-    before: () => text('sort', 'name', 'Name') + `<div class="f"><span>Threshold</span><div>${box('sort', 'first', 'First pass threshold')}${box('sort', 'second', 'Second pass threshold')}</div></div>` +
-      seg('sort', 'drift', 'Drift', [[0, 'Off'], [1, 'Rigid'], [5, 'By depth']]) + seg('sort', 'apart', 'Shanks', [[0, 'Together'], [1, 'Apart']]) + others(),
-    during: (s, p, c) => { const { i, says } = phaseAt(c.part); return `<ol class="phases">${PHASES.map((q, j) => `<li class="${j < i ? 'past' : j === i ? 'here' : ''}">${q[1]}${j === i ? `<b>${says}</b>` : ''}</li>`).join('')}</ol>` + (i ? driftPlot(s, p) : '') },
-    after: (s, p) => big(s.units[p][1], `good of ${s.units[p][0]} units`) + driftPlot(s, p),
+    before: s => { const only = state.only, own = Object.entries(s.own).filter(([p, o]) => live(s).includes(p) && owns(o)); return `<label class="f"><span>Name</span><input type="text" data-k="tag" data-tag value="${esc(s.tags[s.sort])}" ${locked('sort') ? 'disabled' : ''}></label><div class="f"><span>Threshold</span><div>${box('sort', 'first', 'First pass threshold')}${box('sort', 'second', 'Second pass threshold')}</div></div>` +
+      seg('sort', 'drift', 'Drift', [[0, 'Off'], [1, 'Rigid'], [5, 'By depth']]) + seg('sort', 'apart', 'Shanks', [[0, 'Together'], [1, 'Apart']]) + others('sort') + begun('sort') +
+      (only ? stuck('sort') ? '' : `<p class="note">Only for ${full(only)}.${s.own[only] ? ` <button class="link" data-k="same" data-do="same ${only}" ${stuck('sort')}>Same as the others</button>` : ''}</p>` : own.map(([p, o]) => `<p class="note">${full(p)} has its own: ${esc(owns(o))}</p>`).join('')) },
+    during: (s, p, c) => { const { i, says } = phaseAt(c.part); return `<ol class="phases">${PHASES.map((q, j) => `<li class="${j < i ? 'past' : j === i ? 'here' : ''}">${q[1]}${j === i ? `<b>${says}</b>` : ''}</li>`).join('')}</ol>` + driftPlot(s, p, i > 0) },
+    after: (s, p) => big(got(s, p)[1], `good of ${got(s, p)[0]} units`) + driftPlot(s, p),
     log: { sort: (s, p) => { const n = length(s) * 30, at = f => `Batch ${Math.round(n * f)} of ${n - 1} (${(f * 100).toFixed(1)}%)`; return [[0, `Launching sorting subprocess for ${dir(p)}`], [.002, `N batches: ${n}`], [.004, 'Computing drift correction.'], [.14, at(.5)], [.28, 'Extracting spikes using templates'], [.41, at(.5)], [.55, 'First clustering'], [.66, 'Extracting spikes using cluster waveforms'], [.82, 'Final clustering'], [.97, 'Merging clusters'], [.98, 'Saving to phy and computing refractory periods'], [1, `Sorting finished for ${dir(p)}`]] } }
   },
   measure: {
     name: 'Measure', jobs: Object.keys(MEASURE), optional: true, file: p => `${dir(p)}/units.csv`,
-    before: s => `<div>${Object.entries(MEASURE).map(([j, m]) => `<button class="opt" data-k="t-${j}" data-do="take ${j}" aria-pressed="${j === 'templates' || !!s.set.measure[j]}" ${j === 'templates' || locked('measure') || !isOn(s, 'measure') ? 'disabled' : ''}><span>${m.name}<small>${m.says}</small></span><small>${took(m.minutes(s))}</small></button>`).join('')}</div><p class="note">For one probe, on the CPU, while the GPU sorts the next one.</p>`,
+    before: s => `<div>${Object.entries(MEASURE).map(([j, m]) => `<button class="opt" role="switch" data-k="t-${j}" data-do="take ${j}" aria-checked="${j === 'templates' || !!s.set.measure[j]}" ${j === 'templates' || !isOn(s, 'measure') ? 'disabled' : ''}><span>${m.name}<small>${m.says}</small></span><small>${took(m.minutes(s))}</small></button>`).join('')}</div><p class="note">For one probe, on the CPU, while the GPU sorts the next one.</p>`,
     during: (s, p, c) => `<ol class="phases">${c.jobs.map(j => `<li class="${j.is === 'done' ? 'past' : j.is === 'run' ? 'here' : ''}">${MEASURE[j.j].name}${j.is === 'run' ? `<b>${Math.floor(j.part * 100)}%</b>` : ''}</li>`).join('')}</ol>`,
     after: (s, p) => unitView(s, p),
-    log: Object.fromEntries(Object.entries(MEASURE).map(([j, m]) => [j, (s, p) => [...(j === 'templates' ? [[0, `SortingAnalyzer: 384 channels - ${s.units[p][0]} units - 1 segments - binary_folder - sparse`]] : []), [0, `Compute: ${m.ext.join(' + ')}`], [1, `Completed in ${took(m.minutes(s))}`]]]))
+    log: Object.fromEntries(Object.entries(MEASURE).map(([j, m]) => [j, (s, p) => [...(j === 'templates' ? [[0, `SortingAnalyzer: 384 channels - ${got(s, p)[0]} units - 1 segments - binary_folder - sparse`]] : []), [0, `Compute: ${m.ext.join(' + ')}`], [1, `Completed in ${took(m.minutes(s))}`]]]))
   },
   align: {
     name: 'Align', jobs: ['align'], file: p => `${dir(p)}/adc_spike_times.npy`,
-    before: () => '<p class="note">Gives every spike its time on the ADC clock. Nothing to set.</p>', during: (s, p, c) => share(c),
-    after: (s, p) => big(`${within(s, p)} µs`, 'off at most') + histogram(s, p) + `<p class="note">How far each of ${many(pulseCount(s, p))} sync pulses lands from the ADC’s. ${(s.units[p][0] * (length(s) - sum(mute(s, p).map(r => r.min))) * 222 / 1e6).toFixed(1)} million spikes aligned.</p>` + mute(s, p).map(r => `<p class="bad">Spikes in ${esc(r.name)} have no ADC time.</p>`).join(''),
-    log: { align: (s, p) => [[0, `${many(s.units[p][0] * length(s) * 222)} spikes → adc_spike_times.npy`]] }
+    before: () => '<p class="note">Gives every spike and the EEG their time on the ADC clock. Nothing to set.</p>', during: (s, p, c) => share(c),
+    after: (s, p) => big(`${within(s, p)} µs`, 'off at most') + histogram(s, p) + `<p class="note">How far each of ${many(pulseCount(s, p))} sync pulses lands from the ADC’s. ${(got(s, p)[0] * (length(s) - sum(mute(s, p).map(r => r.min))) * 222 / 1e6).toFixed(1)} million spikes aligned${s.set.join.hz ? ', and the EEG' : ''}.</p>` + mute(s, p).map(r => `<p class="bad">Spikes in ${esc(r.name)} have no ADC time.</p>`).join(''),
+    log: { align: (s, p) => [[0, `${many(got(s, p)[0] * length(s) * 222)} spikes → adc_spike_times.npy`]] }
   },
   copy: {
     name: 'Copy', jobs: ['copy'], optional: true, file: () => S().set.copy.to,
-    before: s => disk(s, 4200) + text('copy', 'to', 'To') + seg('copy', 'mode', 'If it exists', [['newer', 'Newer'], ['all', 'Replace'], ['skip-all', 'Keep']]),
-    during: (s, p, c) => share(c), after: (s, p) => big(gb(keeps(s, p)), 'copied, sizes match') + disk(s, 4200),
-    log: { copy: (s, p) => [[0, `${dir(p)} → ${s.set.copy.to}`], [.05, `${dir(p)}/concat/traces_cached_seg0.raw (${gb(size(s, p))})`], [1, 'Sizes match']] }
+    before: s => disk(s, 4200, needs(s, 'copy', 'A')) + text('copy', 'to', 'To') + seg('copy', 'joined', 'Joined files', [[1, 'Copy'], [0, 'Leave out']]) + '<p class="note">Copies only what is new.</p>',
+    during: (s, p, c) => share(c), after: (s, p) => big(gb(keeps(s, p, needs(s, 'copy', p))), 'copied, sizes match') + disk(s, 4200, needs(s, 'copy', 'A')),
+    log: { copy: (s, p) => [[0, `${dir(p)} → ${s.set.copy.to}`], [.05, s.set.copy.joined ? `${dir(p)}/concat/traces_cached_seg0.raw (${gb(size(s, p))})` : 'concat/ left out'], [1, 'Sizes match']] }
   }
 };
 const EDITOR = { sort: ['phy', 'phy template-gui', 'kilosort/params.py'], measure: ['sigui', 'sigui', 'analyzer'] };       // tools that already open these folders; sigui is SpikeInterface's own viewer
 const isOn = (s, k) => !OP[k].optional || !!s.set[k].on;
+const opOf = j => Object.keys(OP).find(k => OP[k].jobs?.includes(j));
+
+/* ---------- a cell has five looks, so nobody has to know the colours: to do is empty, running has an outline and a bar, done is full,
+   old is striped and still says what it was, a problem has a red outline and an exclamation mark ---------- */
+const view = (s, P, k, p) => {
+  const c = cellState(s, P, k, p), is = (look, txt, says, more) => ({ ...c, look, txt, says, ...more }), inputs = a => a.map(n => s.names[n]).join(', '); if (c.is === 'off') return is('off', '', 'off');
+  if (k === 'sync' && p === 'ADC') { const on = plugged(s), none = dead(s); return none.length ? is('bad', '<b>no<br>pulses</b>', `no pulses on ${inputs(none)}`) : on.length ? is('done', `${on.length}<u>&nbsp;input${on.length > 1 ? 's' : ''}</u>`, `pulses found on ${inputs(on)}`) : is('todo', '', 'no inputs named') }
+  const none = mute(s, p), gaps = none.map(r => r.name).join(', '), n = skipped(s, p).length;
+  if (k === 'sync') return none.length ? is('bad', '<b>no<br>pulses</b>', `no pulses in ${gaps}`) : is('done', `${within(s, p)} µs`, `within ${within(s, p)} µs${n ? `, ${n} chirp skipped` : ''}`);
+  if (c.is === 'failed') return is('bad', 'failed', 'failed');
+  if (c.is === 'run') {
+    if (k === 'sort') { const { i, f, says } = phaseAt(c.part); return is('run', PHASES[i][0], `${PHASES[i][1].toLowerCase()} ${says}`, { bar: (i + f) / 6, of: 6 }) }
+    if (k === 'measure') { const i = Math.max(0, c.jobs.findIndex(j => j.is !== 'done')), j = c.jobs[i]; return is('run', MEASURE[j.j].short, `${MEASURE[j.j].name.toLowerCase()} ${Math.floor(j.part * 100)}%`, { bar: (i + j.part) / c.jobs.length, of: c.jobs.length }) }
+    return is('run', Math.floor(c.part * 100) + '%', 'running', { bar: c.part, of: 1 });
+  }
+  if (c.is === 'done') return c.jobs[0].gone ? is('old', 'deleted', 'deleted, made again when a step needs it') : k === 'align' && none.length ? is('bad', `${used(s).length - none.length} of ${used(s).length}`, `no ADC time in ${gaps}`) : is('done', k === 'sort' ? `${got(s, p)[1]}<u>&nbsp;good</u>` : TICK, `took ${dur(c.m)}`);
+  const past = OP[k].jobs.map(j => s.last[j + p]).find(Boolean), some = c.jobs.some(j => j.kept), more = dur(sum(c.jobs.filter(j => j.is === 'wait').map(j => j.m)));
+  return some ? is('old', TICK, `needs ${more} more`) : past ? is('old', k === 'sort' ? `${s.kept[past].good - (s.phy[past] || 0)}<u>&nbsp;good</u>` : TICK, `out of date, needs ${more}`) : is('todo', '', `needs ${more}`);
+};
+const problems = s => [                        // everything that waits for you, with the cell that explains it
+  ...(s.fail ? [{ says: `${full(s.fail.p)} failed to ${OP[opOf(s.fail.j)].name.toLowerCase()}`, k: opOf(s.fail.j), p: s.fail.p }] : []),
+  ...live(s).filter(p => mute(s, p).length).map(p => ({ says: `${full(p)} has no pulses in ${mute(s, p).map(r => r.name).join(', ')}`, k: 'sync', p })),
+  ...(s.recs.length && dead(s).length ? [{ says: `No pulses on ${dead(s).map(n => s.names[n]).join(', ')}`, k: 'sync', p: 'ADC' }] : [])
+];
+const mini = s => {                            // the board again, one small square per cell
+  const P = plan(s), R = rows(s), K = Object.keys(OP), w = 11, h = 7;
+  return R.length ? `<svg class="mini" width="${K.length * (w + 1.5)}" height="${R.length * (h + 1.5)}" aria-hidden="true">${R.map((p, y) => K.map((k, x) => { const { look } = view(s, P, k, p), X = x * (w + 1.5), Y = y * (h + 1.5); return look === 'off' ? '' : `<path class="${look}" style="--p:var(--${p})" d="${look === 'run' || look === 'bad' ? `M${X + .9} ${Y + .9}h${w - 1.8}v${h - 1.8}h${1.8 - w}z${look === 'bad' ? `m0 ${h - 1.8}l${w - 1.8} ${1.8 - h}` : ''}` : `M${X} ${Y}h${w}v${h}h${-w}z`}"/>` }).join('')).join('')}</svg>` : '';
+};
+
+/* ---------- recordings: the page lists the new ones it finds in the project folder, so nobody has to look for a path ---------- */
+const FOUND = [['openfield', 24, '2026-11-19_10-04-12'], ['track', 55, '2026-11-19_10-33-50'], ['sleep', 40, '2026-11-19_11-36-02'], ['rest', 9, '2026-11-18_12-52-30'], ['rest', 12, '2026-11-17_12-26-10'], ['rest', 10, '2026-11-12_16-14-05']];
+const dayOf = a => (a[2] || a.folder).slice(0, 10), date = d => +d.slice(8) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.slice(5, 7) - 1];
+const fresh = s => FOUND.filter(a => s.recs.length && dayOf(a) === dayOf(s.recs[0]) && !s.recs.some(r => r.folder === a[2]));          // new ones of this day
+const newDays = () => [...new Set(FOUND.map(dayOf))].filter(d => !Object.values(state.ses).some(s => s.recs.some(r => dayOf(r) === d)));   // days without a session yet
 
 /* ---------- board ---------- */
 function drawBoard() {
-  const s = S(), R = rows(s), el = $('#board'); paint.plot = null; const row = (p, html, more = '') => `<div class="row ${p === 'ADC' ? 'adc' : ''} ${more}" style="--p:var(--${p})">${html}</div>`, name = p => p === 'ADC' ? p : `<span class="wide">Probe</span>${p}`;
+  const s = S(), R = rows(s), el = $('#board'), add = fresh(s)[0]; paint.plot = null; const row = (p, html, more = '') => `<div class="row ${p === 'ADC' ? 'adc' : ''} ${more}" style="--p:var(--${p})">${html}</div>`, name = p => p === 'ADC' ? p : `<span class="wide">Probe</span>${p}`;
   $('#app').classList.toggle('ready', still(s));
   el.style.setProperty('--n', R.length || 1); el.style.setProperty('--m', s.recs.length || 1);
-  if (!R.length) return swap(el, `<div class="drop"><span>Drop Open Ephys folders here</span><button class="btn" data-do="add">Choose folders</button></div>`);
+  if (!R.length) return swap(el, `<div class="first"><label class="f"><span>Project folder</span><input type="text" data-k="project" data-project value="${esc(state.project)}"></label><h2>${newDays().length ? 'New recordings' : 'No new recordings'}</h2>${newDays().map(d => { const list = FOUND.filter(a => dayOf(a) === d); return `<button class="day" data-k="day-${d}" data-do="fresh ${d}"><b>${date(d)}</b><span>${list.map(a => `<i>${a[0]} <small>${a[1]} min</small></i>`).join('')}</span><b>+</b></button>` }).join('')}</div>`);
   swap(el, `
   <div class="names"><div class="hd" id="what"></div>${R.map(p => row(p, p === 'ADC' ? `<button class="nm" data-k="n-ADC" data-do="probe ADC"><span>ADC</span><small>${INPUTS} inputs</small></button>`
-    : `<button class="dot" data-k="d-${p}" data-do="use ${p}" aria-pressed="${!s.off.includes(p)}" aria-label="Use ${full(p)}"></button><button class="nm" data-k="n-${p}" data-do="probe ${p}"><span>${name(p)}</span><small data-peek="${p}"></small></button>`, 'name')).join('')}</div>
+    : `${toggle('use ' + p, !s.off.includes(p), full(p), 'd-' + p)}<button class="nm" data-k="n-${p}" data-do="probe ${p}"><span>${name(p)}</span><small data-peek="${p}"></small></button>`, 'name')).join('')}</div>
   <div class="time" id="time">${s.recs.map(r => `<div class="rec ${r.out ? 'out' : ''}" data-id="${esc(r.id)}" style="flex:${r.min} 1 0"><div class="hd"><button class="rh" data-k="r-${esc(r.id)}" data-do="rec" ${r.out ? `aria-label="${esc(r.name)}, left out" data-tip="${esc(r.name)}, left out"` : ''}>${r.out ? '' : `${esc(r.name)} <small>${r.min} min</small>`}</button></div>${R.map(p => row(p, `<button class="st ${s.off.includes(p) ? 'off' : ''}" data-p="${p}" data-do="moment" aria-label="${full(p)} during ${esc(r.name)}"></button>`)).join('')}</div>`).join('')}<i class="cross" hidden><b></b></i></div>
-  <div class="joint"><div class="hd">${still(s) ? '<button class="plus" data-k="plus" data-do="add" aria-label="Add recording" data-tip="Add recording">+</button>' : ''}</div>${R.map(p => row(p, '', s.off.includes(p) ? 'off' : '')).join('')}</div>
+  <div class="joint"><div class="hd">${still(s) ? `<button class="plus" data-k="plus" data-do="add" aria-label="${add ? `Add ${add[0]}, ${add[1]} min` : 'No new recordings'}" data-tip="${add ? `Add ${add[0]}, ${add[1]} min` : 'No new recordings'}">+</button>` : ''}</div>${R.map(p => row(p, '', s.off.includes(p) ? 'off' : '')).join('')}</div>
   <div class="names two" aria-hidden="true"><div class="hd"></div>${R.map(p => row(p, `<span>${name(p)}</span>`)).join('')}</div>
-  <div class="pipes"><div class="hd"><i></i>${Object.keys(OP).map(k => `<button class="sh" data-k="s-${k}" data-do="op ${k}">${OP[k].name} <small></small></button>`).join('')}</div>${R.map(p => row(p, `<span class="who">${p}</span>` + Object.keys(OP).map(k => p === 'ADC' && ['sort', 'measure', 'align'].includes(k) ? '<div class="cell off"></div>' : `<button class="cell" data-k="c-${k}${p}" data-c="${k}${p}" data-do="cell ${k} ${p}"><span class="base"></span><span class="full"></span></button>`).join(''))).join('')}</div>`);
+  <div class="pipes"><div class="hd"><i></i>${Object.keys(OP).map(k => `<button class="sh" data-k="s-${k}" data-do="op ${k}">${OP[k].name} <small></small></button>`).join('')}</div>${R.map(p => row(p, `<span class="who">${p}</span>` + Object.keys(OP).map(k => p === 'ADC' && ['sort', 'measure', 'align'].includes(k) ? '<div class="cell off"></div>' : `<button class="cell" data-k="c-${k}${p}" data-c="${k}${p}" data-do="cell ${k} ${p}"></button>`).join(''))).join('')}</div>`);
 }
 
-function drawPlots(P, k, ready, fresh) {        // the left half of the board: one plot, for every probe that has it
-  const s = S(), [name, note] = PLOT[k](s), n = lane(), sub = $('[data-k="n-ADC"] small'); $('#what').innerHTML = `<p>${name}<small>${note}</small></p>`; sub.textContent = n ? state.names[n]?.trim() || `input ${n}` : `${INPUTS} inputs`;
+function drawPlots(P, k, ready) {        // the left half of the board: one plot, for every probe that has it
+  const s = S(), [name, note] = PLOT[k](s), n = lane(), sub = $('[data-k="n-ADC"] small'); $('#what').innerHTML = `<p>${name}<small>${note}</small></p>`; $$('[data-peek]').forEach(el => { const p = el.dataset.peek; el.innerHTML = el.dataset.own = k === 'sync' || ready.includes(p) || s.off.includes(p) ? '' : '<span class="wide">clock </span>drift' }); sub.textContent = n ? s.names[n]?.trim() || `input ${n}` : `${INPUTS} inputs`;
   for (const el of $$('.st')) {
-    const p = el.dataset.p, r = s.recs.find(x => x.id === el.closest('.rec').dataset.id), had = $('.cloud', el);
-    el.classList.toggle('none', !r.out && p !== 'ADC' && (k === 'sync' || k === 'align') && silent(s, p, r)); el.innerHTML = r.out ? '' : strip(s, p, r, k, k === 'sync' || ready.includes(p));
-    if (!fresh && !had && k === 'sort' && !calm()) $('.cloud', el)?.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0)' }], { duration: 900, easing: 'ease-out' });      // a probe was just sorted
+    const p = el.dataset.p, r = s.recs.find(x => x.id === el.closest('.rec').dataset.id), has = k === 'sync' || p === 'ADC' || ready.includes(p);
+    el.classList.toggle('none', !r.out && p !== 'ADC' && (k === 'sync' || k === 'align' || !has) && silent(s, p, r)); el.innerHTML = r.out ? '' : strip(s, p, r, has ? k : 'sync');      // until a probe has this plot, its row keeps the first one
+    const c = $('.cloud', el), q = P.cell['sort' + p], show = () => { if (k === 'sort' && !q.kept && s.t - q.to < 12 && !calm()) c.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0)' }], { duration: 900, easing: 'ease-out' }) };      // a probe was just sorted
+    if (c?.dataset.shot) later(() => { if (c.isConnected) { c.style.setProperty('--pic', `url(${cloud(...JSON.parse(c.dataset.shot))})`); delete c.dataset.shot; show() } }); else if (c) show();
   }
 }
 
 /* ---------- everything that changes with time ---------- */
+const DOES = { sort: 'Sorting', join: 'Joining', eeg: 'Decimating', align: 'Aligning', copy: 'Copying' };
+const news = (s, P) => {                       // what runs now, in words, and when all of it is done
+  const on = Object.keys({ sort: 1, ...JOB }).flatMap(j => rows(s).map(p => jobState(s, P, j, p))).find(c => c?.is === 'run'); return `<b>${on ? `${DOES[on.j] || 'Measuring'} ${on.p === 'ADC' ? 'ADC' : `<span class="wide">Probe</span>${on.p}`}` : 'Starting'}</b><small>all done about ${evening(s.clock + P.total)}</small>`;
+};
+const short = s => esc(s.name.trim().split(/\s+/).at(-1));
 function paint() {
   const s = S(), P = plan(s), is = status(s, P), open = state.ops ? shown(s) : state.open.op;
-  if (s.recs.length) { const k = plotOf(s, P), ready = live(s).filter(p => cellState(s, P, k, p).is === 'done'), sig = [state.cur, k, ready, k === 'measure' ? measuredProbe(s) + chosen(s, measuredProbe(s)).id : '', lane()].join('|'), fresh = !paint.plot; if (sig !== paint.plot) { paint.plot = sig; drawPlots(P, k, ready, fresh) } }
+  if (s.recs.length) { const k = plotOf(s, P), ready = live(s).filter(p => cellState(s, P, k, p).is === 'done'), sig = [state.cur, k, ready, k === 'measure' ? measuredProbe(s) + chosen(s, measuredProbe(s)).id : '', k === 'sync' ? '' : recipes(s)('sort', 'A'), lane()].join('|'); if (sig !== paint.plot) { paint.plot = sig; drawPlots(P, k, ready) } }
   for (const el of $$('.cell[data-c]')) {
-    const p = el.dataset.c.replace(/^[a-z]+/, ''), k = el.dataset.c.slice(0, -p.length), c = cellState(s, P, k, p), run = c.is === 'run', at = run && k === 'measure' ? c.jobs.findIndex(j => j.is === 'run') : -1;
-    const ph = run && k === 'sort' ? { ...phaseAt(c.part), k: 6 } : at >= 0 ? { i: at, f: c.jobs[at].part, k: c.jobs.length, name: MEASURE[c.jobs[at].j].short, long: MEASURE[c.jobs[at].j].name, says: Math.floor(c.jobs[at].part * 100) + '%' } : null;
-    const bad = k === 'sync' && c.is === 'done' && (p === 'ADC' ? dead(s) : mute(s, p)).length;
-    const txt = ph ? ph.name || PHASES[ph.i][0] : run ? Math.floor(c.part * 100) + '%' : c.is === 'failed' ? 'failed' : c.is !== 'done' ? '' : bad ? 'no pulses' : k === 'sync' ? (p === 'ADC' ? `${plugged(s).length}<u>&nbsp;input${plugged(s).length === 1 ? '' : 's'}</u>` : `${within(s, p)} µs`) : k === 'sort' ? `${s.units[p][1]}<u>&nbsp;good</u>` : k === 'align' && mute(s, p).length ? `${used(s).length - mute(s, p).length} of ${used(s).length}` : TICK;
-    const cls = `cell ${c.is === 'off' ? 'off' : ''} ${bad || c.is === 'failed' ? 'need' : ''} ${ph ? 'steps' : ''} ${open && open.k === k && open.p === p ? 'pick' : ''}`;
-    if (el.className !== cls) el.className = cls;
-    el.style.setProperty('--part', (ph ? (ph.i + ph.f) / ph.k : c.part) || 0); if (ph) el.style.setProperty('--k', ph.k);
-    if (el.dataset.txt !== txt) { el.dataset.txt = txt; for (const q of el.children) q.innerHTML = txt }
-    el.disabled = c.is === 'off';
-    const lost = k === 'sync' && skipped(s, p).length, says = k === 'sync' && p === 'ADC' ? (c.is === 'wait' ? 'no inputs named' : bad ? `no pulses on ${dead(s).map(n => state.names[n]).join(', ')}` : `pulses found on ${plugged(s).map(n => state.names[n]).join(', ')}`) : k === 'sync' ? `within ${within(s, p)} µs${lost ? `, ${lost} chirp skipped` : ''}${bad ? `, no pulses in ${mute(s, p).map(r => r.name).join(', ')}` : ''}` : { wait: `needs ${dur(sum((c.jobs || []).filter(j => j.is === 'wait').map(j => j.m)))}`, run: ph ? `${(ph.long || PHASES[ph.i][1]).toLowerCase()} ${ph.says}` : 'running', done: k === 'align' && mute(s, p).length ? `no ADC time in ${mute(s, p).map(r => r.name).join(', ')}` : `took ${dur(c.m)}`, failed: 'failed' }[c.is];
-    el.dataset.tip = c.is === 'off' ? '' : `${full(p)}, ${OP[k].name.toLowerCase()}: ${says}`; el.setAttribute('aria-label', el.dataset.tip || `${full(p)}, ${OP[k].name.toLowerCase()}: off`);
+    const p = el.dataset.c.replace(/^[a-z]+/, ''), k = el.dataset.c.slice(0, -p.length), v = view(s, P, k, p), cls = `cell ${v.look} ${open && open.k === k && (state.ops ? open.p === p : drawOp.on.includes(p)) && v.look !== 'off' ? 'pick' : ''}`, html = v.txt ? `<span>${v.txt}</span>` : '';
+    if (el.className !== cls) el.className = cls; if (el.dataset.txt !== html) { el.dataset.txt = html; el.innerHTML = html } if (v.look === 'run') { el.style.setProperty('--part', v.bar); el.style.setProperty('--k', v.of) }
+    el.disabled = v.look === 'off'; const tip = `${full(p)}, ${OP[k].name.toLowerCase()}: ${v.says}`; if (el.dataset.tip !== tip) { el.dataset.tip = tip; el.setAttribute('aria-label', tip) }
   }
   for (const k in OP) { const b = $(`.sh[data-do="op ${k}"]`); if (b) { b.classList.toggle('off', !isOn(s, k)); $('small', b).textContent = !isOn(s, k) ? 'off' : k === 'sync' ? '1 min' : brief(sum(rows(s).map(p => cellState(s, P, k, p).m || 0))) } }
-  const go = {
-    empty: '<button class="btn pri" disabled>Start</button>',
-    ready: `<button class="btn pri" data-k="go" data-do="start">Start <i>about ${about(P.total)}</i></button>`,
-    running: `<span>${dur(s.t)} of about ${about(P.total)}</span><button class="btn" data-k="go" data-do="stop">Stop</button>`,
-    partly: `<button class="btn pri" data-k="go" data-do="start">Continue <i>about ${about(P.total)}</i></button>`,
-    failed: `<span class="bad">${s.fail ? `${full(s.fail.p)} failed to ${OP[s.fail.j].name.toLowerCase()}` : ''}</span><button class="btn pri" data-k="go" data-do="start">Continue <i>about ${about(P.total)}</i></button>`,
-    done: '<span>Open in</span><button class="btn" data-do="open viz">viz</button><button class="btn pri" data-do="open explorer">explorer</button>'
+  const bad = problems(s), first = state.ses[state.line[0]], other = first && first !== s ? first : null, price = Math.floor(lost(s, P)), say = html => `<p class="news">${html}</p>`, { before, at } = queue(state.cur), then = other ? before.length > 1 ? ' last' : ' next' : '';
+  const go = (bad.length ? `<button class="need" data-k="need" data-do="problem" data-tip="${esc(bad.map(b => b.says).join('. '))}">${bad.length} problem${bad.length > 1 ? 's' : ''}</button>` : '') + (other && is !== 'waits' ? `<button class="news" data-k="other" data-do="load ${state.line[0]}" data-tip="Show ${short(other)}"><b>${short(other)} is ${other.t > 0 ? 'running' : 'next'}</b><small>${other.t > 0 ? `done about ${evening(other.clock + plan(other).total)}` : 'starts in 10 s'}</small></button>` : '') + {
+    empty: s.recs.length ? '<button class="btn pri" disabled>Start</button>' : '',
+    ready: `<button class="btn pri" data-k="go" data-do="start">Start${then} <i>about ${about(P.total)}</i></button>`,
+    waits: say(before.length ? `<b>${before.length > 1 ? 'After' : 'Next, after'} ${short(before.at(-1))}</b><small>starts about ${evening(at)}</small>` : '<b>Next</b><small>starts in 10 s</small>') + '<button class="btn" data-k="go" data-do="stop">Cancel</button>',
+    running: say(news(s, P)) + `<button class="btn halt" data-k="go" data-do="stop">Stop${price ? ` <i>loses ${dur(price)}</i>` : ''}</button>`,
+    partly: `<button class="btn pri" data-k="go" data-do="start">Continue${then} <i>about ${about(P.total)}</i></button>`,
+    failed: `<button class="btn pri" data-k="go" data-do="start">Continue${then} <i>about ${about(P.total)}</i></button>`,
+    done: say('Open in') + '<button class="btn" data-do="open viz">viz</button><button class="btn pri" data-do="open explorer">explorer</button>'
   }[is];
   const g = $('#go'); if (g.dataset.h !== go) { g.dataset.h = go; swap(g, go) }
   $('#scrub').disabled = is === 'empty'; $('#scrub').value = is === 'empty' ? 0 : (1 - (P.total - s.t) / plan(s, 1, true).total) * 1000;
-  $('#when').textContent = { empty: 'Empty', ready: 'Before', running: `${dur(s.t)} in`, done: 'Done', failed: 'Failed', partly: 'Not finished' }[is];
+  $('#when').textContent = { empty: 'Empty', ready: 'Before', running: `${dur(s.t)} in`, done: 'Done', failed: 'Failed', partly: 'Not finished', waits: 'Waiting' }[is];
   const pl = $('#play'), pic = playing ? 'M3 2h4v12H3zM9 2h4v12H9z' : 'M3 1.5 14 8 3 14.5z'; if (pl.dataset.d !== pic) { pl.dataset.d = pic; pl.innerHTML = ico(pic) }
-  const o = state.open.op, here = o && cellState(s, P, o.k, o.p), sig = o && o.k + o.p + here.is + is + here.jobs.map(j => j.is);
+  const o = state.open.op, here = o && cellState(s, P, o.k, o.p), sig = o && [o.k, o.p, here.is, is, here.jobs.map(j => j.is + j.id), s.sort].join();
   if (o && (sig !== paint.sig || (here.is === 'run' && performance.now() - (paint.at || 0) > 120))) { paint.sig = sig; paint.at = performance.now(); drawOp() }
-  const pr = state.open.probe === 'ADC' ? null : state.open.probe, seen = pr && pr + cellState(s, P, 'sort', pr).is + (o?.k === 'measure' && measuredProbe(s) === pr ? chosen(s, pr).id : ''); if (seen && seen !== paint.seen) { paint.seen = seen; drawProbe() }
-  if (state.ops) paintRecord();
+  const pr = state.open.probe === 'ADC' ? null : state.open.probe, seen = pr && pr + cellState(s, P, 'sort', pr).is + P.cell['sort' + pr]?.id + (o?.k === 'measure' && measuredProbe(s) === pr ? chosen(s, pr).id : ''); if (seen && seen !== paint.seen) { paint.seen = seen; drawProbe() }
+  if (state.ops) paintRecord(); if (!$('#runs').hidden) drawRuns();
 }
 
 /* ---------- panels ---------- */
-const contacts = (s, p, found) => found ? `${s.units[p][1]} good of ${s.units[p][0]}` : `${384 - (s.skip[p] || []).length} of 384`;
+const contacts = (s, p, found) => found ? `${got(s, p)[1]} good of ${got(s, p)[0]}` : `${384 - (s.skip[p] || []).length} of 384`;
 function drawProbe() {
   const el = $('#m-probe'), p = state.open.probe, s = S(); el.hidden = !p; if (!p) return el.replaceChildren(); if (p === 'ADC') return drawInputs(el, s);
-  const found = cellState(s, plan(s), 'sort', p).is === 'done', on = !s.off.includes(p);
-  swap(el, `<header style="--p:var(--${p})"><h2><button class="dot" data-k="md" data-do="use ${p}" aria-pressed="${on}" aria-label="Use ${full(p)}"></button>${full(p)}</h2><small>${contacts(s, p, found)}</small>${shut('probe')}</header>${contactMap(s, p, found)}<footer><label class="f" style="width:100%"><span>Leave out</span><input type="text" data-k="skip" data-skip="${p}" value="${(s.skip[p] || []).join(', ')}" placeholder="none" ${still(s) ? '' : 'disabled'}></label></footer>`);
+  const found = cellState(s, plan(s), 'sort', p).is === 'done';
+  swap(el, `<header style="--p:var(--${p})"><h2>${toggle('use ' + p, !s.off.includes(p), full(p), 'md')}${full(p)}</h2><small>${contacts(s, p, found)}</small>${shut('probe')}</header>${contactMap(s, p, found)}<footer><label class="f" style="width:100%"><span>Leave out</span><input type="text" data-k="skip" data-skip="${p}" value="${spans(s.skip[p] || [])}" placeholder="none" ${still(s) ? '' : 'disabled'}></label></footer>`);
 }
 
 function drawInputs(el, s) {                   // every ADC input at the moment you are looking at; the ones you name are saved
-  const { r, at } = moment(s), quiet = Array.from({ length: INPUTS }, (_, n) => n).filter(n => n && !GEAR[n] && !state.names[n]?.trim()), show = Array.from({ length: INPUTS }, (_, n) => n).filter(n => state.quiet || !quiet.includes(n));
-  swap(el, `<header><h2>ADC</h2><small>${INPUTS} inputs</small>${shut('probe')}</header><div class="ins">${show.map(n => { const [t, bad] = verdict(s, n); return `<div class="in"><small>${n}</small><button class="tr" data-k="i-${n}" data-do="input ${n}" aria-pressed="${state.input === n}" aria-label="Look at input ${n}">${signal(s, r, n, at, 4)}</button>${n ? `<input type="text" data-k="in-${n}" data-input="${n}" value="${esc(state.names[n] || '')}" placeholder="name" aria-label="Name of input ${n}">` : '<b>sync</b>'}<p data-n="${n}" class="${bad}">${t}</p></div>` }).join('')}</div>
+  const { r, at } = moment(s), quiet = Array.from({ length: INPUTS }, (_, n) => n).filter(n => n && !GEAR[n] && !s.names[n]?.trim()), show = Array.from({ length: INPUTS }, (_, n) => n).filter(n => state.quiet || !quiet.includes(n));
+  swap(el, `<header><h2>ADC</h2><small>${INPUTS} inputs</small>${shut('probe')}</header><div class="ins">${show.map(n => { const [t, bad] = verdict(s, n); return `<div class="in" data-id="${n}"><small>${n}</small><button class="tr" data-k="i-${n}" data-do="input ${n}" aria-pressed="${state.input === n}" aria-label="Look at input ${n}">${signal(s, r, n, at, 4)}</button>${n ? `<input type="text" data-k="in-${n}" data-input="${n}" value="${esc(s.names[n] || '')}" placeholder="name" aria-label="Name of input ${n}">` : '<b>sync</b>'}<p data-n="${n}" class="${bad}">${t}</p></div>` }).join('')}</div>
   <footer>${path(`${root(s, 'joined')}OneBox-ADC/events/`, 'OneBox-ADC/events/')}${quiet.length ? `<button class="link" data-k="quiet" data-do="quiet">${state.quiet ? 'Hide' : 'Show'} ${quiet.length} empty</button>` : ''}</footer>`);
 }
 const moment = s => { const o = state.open.rec, r = o && s.recs.find(x => x.id === o.id); if (r && !r.out) return { r, at: o.at }; const q = used(s)[0]; return { r: q, at: when(chirps(q) >> 1) } };      // the moment on screen
@@ -925,26 +1073,32 @@ function drawRec() {
   const el = $('#m-rec'), o = state.open.rec, s = S(), r = o && s.recs.find(x => x.id === o.id); el.hidden = !r; if (!r) return el.replaceChildren();
   const i = s.recs.indexOf(r), free = still(s), start = r.folder.split('_')[1], n = lane(), c = chirpAt(r, o.at), b = stepper(s, r), now = b.at(o.at), t = startOf(s, r) * 60 + o.at, q = GEAR[n], line = (p, name, wave, note) => `<div class="lane" style="--p:var(--${p})"><span>${name}</span><div class="wave">${wave}</div><span>${note}</span></div>`;
   const lanes = live(s).map(p => line(p, `<span class="wide">Probe</span>${p}`, pulses(s, p, r, o.at), silent(s, p, r) ? '<span class="bad">no pulses</span>' : skipped(s, p, r).some(k => k.n === c) ? 'skipped' : signed(offset(s, p, r, c)) + ' µs')).join('') + line('ADC', 'ADC', signal(s, r, 0, o.at), '<small>reference</small>') +
-    (n ? line('ink', esc(state.names[n]?.trim() || `input ${n}`), signal(s, r, n, o.at) + (q && !q.slow ? `<div class="cut" role="slider" tabindex="0" data-k="cut" data-cut="${n}" style="top:${92 - cutAt(n) / q.v * 84}%" aria-label="Threshold" aria-valuemin="0" aria-valuemax="${q.v}" aria-valuenow="${cutAt(n).toFixed(2)}" aria-valuetext="${cutAt(n).toFixed(2)} volts" aria-orientation="vertical" data-tip="Drag to move the threshold"></div>` : ''), q && !q.slow ? `${cutAt(n).toFixed(2)} V ${n in state.cut ? '<button class="link" data-k="auto" data-do="auto">Auto</button>' : ''}` : '') : '');
+    (n ? line('ink', esc(s.names[n]?.trim() || `input ${n}`), signal(s, r, n, o.at) + (q && !q.slow ? `<div class="cut" role="slider" tabindex="0" data-k="cut" data-cut="${n}" style="top:${92 - cutAt(s, n) / q.v * 84}%" aria-label="Threshold" aria-valuemin="0" aria-valuemax="${q.v}" aria-valuenow="${cutAt(s, n).toFixed(2)}" aria-valuetext="${cutAt(s, n).toFixed(2)} volts" aria-orientation="vertical" data-tip="Drag to move the threshold"></div>` : ''), q && !q.slow ? `${cutAt(s, n).toFixed(2)} V ${n in s.cut ? '<button class="link" data-k="auto" data-do="auto">Auto</button>' : ''}` : '') : '');
   swap(el, `<header><input class="title" type="text" data-k="name" data-name value="${esc(r.name)}" aria-label="Recording name" ${free ? '' : 'disabled'}>${r.out ? '' : `<div class="arr"><button data-k="prev" data-do="step -1" aria-label="Previous ${n && q ? 'pulse' : 'chirp'}" ${now > 0 ? '' : 'disabled'}>${LEFT}</button>${clock(Math.floor(t))}${state.win < 1 ? (t % 1).toFixed(3).slice(1) : ''}<button data-k="next" data-do="step 1" aria-label="Next ${n && q ? 'pulse' : 'chirp'}" ${now < b.count - 1 ? '' : 'disabled'}>${RIGHT}</button></div><div class="seg" role="group" aria-label="Zoom">${[[4, '4 s'], [.4, '0.4 s'], [3e-4, '0.3 ms']].map(([v, t]) => `<button data-k="z${v}" data-do="zoom ${v}" aria-pressed="${state.win === v}">${t}</button>`).join('')}</div>`}${shut('rec')}</header>
-  <div class="lanes">${r.out ? '' : `<i class="mid"></i>${lanes}`}</div>
+  <div class="lanes">${r.out ? '<p class="note">Left out. It is not joined and not sorted.</p>' : `<i class="mid"></i>${lanes}`}</div>
   <footer><span>${path(`${root(s, 'raw')}${r.folder}/`, r.folder)} <small style="white-space:nowrap">&nbsp;${day(start, 0)} to ${day(start, r.min)}</small></span>${free ? `<div class="arr move"><span>Move</span><button data-k="mv-1" data-do="move -1" aria-label="Move earlier" data-tip="Move earlier" ${i ? '' : 'disabled'}>${LEFT}</button><button data-k="mv1" data-do="move 1" aria-label="Move later" data-tip="Move later" ${i < s.recs.length - 1 ? '' : 'disabled'}>${RIGHT}</button><button class="link" data-k="out" data-do="leave">${r.out ? 'Put back' : 'Leave out'}</button></div>` : ''}</footer>`);
 }
 
 function drawOp() {
   const el = $('#m-op'), o = state.open.op, s = S(); el.hidden = !o; if (!o) return el.replaceChildren();
   const { k } = o, m = OP[k], P = plan(s), mine = rows(s).filter(p => cellState(s, P, k, p).is !== 'off'), p = mine.includes(o.p) ? o.p : mine[0], c = p ? cellState(s, P, k, p) : { is: 'off', jobs: [] };
-  const begun = ['run', 'done', 'failed'].includes(c.is) || (k === 'measure' && isOn(s, k) && c.jobs.some(j => j.j === 'templates' && j.is === 'done')), face = !begun ? 'settings' : m.after && k === 'sync' ? 'result' : state.face || (c.is === 'failed' ? 'log' : 'result');
+  const busy = c => ['run', 'done', 'failed'].includes(c.is) || (k === 'measure' && c.jobs.some(j => j.j === 'templates' && j.is === 'done')), begun = busy(c), place = [state.cur, k, s.clock, s.t].join(), face = !begun ? 'settings' : k === 'sync' ? 'result' : state.face || (drawOp.at === place ? 'settings' : c.is === 'failed' ? 'log' : 'result'); drawOp.at = face === 'settings' ? place : null;       // while you change settings the panel stays there, even when a change fills the cell again
+  if (k !== 'sort' || face !== 'settings' || !live(s).includes(state.only)) state.only = null; const all = face === 'settings' && !state.only; drawOp.on = all ? mine : k === 'sync' ? [o.p] : [p];
   const lines = c.jobs.filter(j => j.is !== 'wait').flatMap(j => m.log[j.j](s, p).filter(l => l[0] <= j.part).map(([at, t]) => `<div><span>${evening(j.at + at * j.m)}</span>${esc(t)}</div>`)).join('');
-  const body = face === 'settings' ? m.before(s) : face === 'log' ? `<div class="log" tabindex="0" role="region" aria-label="Log">${lines}${c.is === 'failed' ? `<div class="bad"><span></span>torch.OutOfMemoryError: CUDA out of memory.</div><div class="bad"><span></span>Kilosort subprocess for ${dir(p)} exited with code 1</div>` : ''}</div>` : c.is === 'run' ? m.during(s, p, c) : m.after(s, p);
-  const acts = c.is !== 'done' || k === 'sync' || face === 'log' ? '' : (face === 'result' && EDITOR[k] ? `<button class="btn pri sm" data-do="open ${EDITOR[k][0]}">Open in ${EDITOR[k][0]}</button>` : '') + (still(s) ? `<button class="btn sm" data-k="again" data-do="again ${k} ${p}">Run again</button>` : '');
-  const tabs = !begun || k === 'sync' ? [] : [...(k === 'align' ? [] : [['settings', 'Settings']]), ...(c.is === 'failed' ? [] : [['result', c.is === 'done' ? 'Result' : 'Progress']]), ['log', 'Log']];
-  const old = $('.log', el), up = old && old.scrollHeight - old.scrollTop - old.clientHeight > 8 ? old.scrollTop : null;          // the log stays at its last line unless you scrolled up
-  swap(el, `<header style="--p:var(--ink)"><h2>${m.optional ? `<button class="dot" data-k="so" data-do="on ${k}" aria-pressed="${isOn(s, k)}" aria-label="Use ${m.name}" ${locked(k) ? 'disabled' : ''}></button>` : ''}${m.name}</h2>${begun && mine.length > 1 && k !== 'sync' ? `<div class="seg" role="group" aria-label="Probe">${mine.map(q => `<button data-k="q-${q}" data-do="cell ${k} ${q}" aria-pressed="${q === p}" aria-label="${full(q)}">${q}</button>`).join('')}</div>` : ''}${shut('op')}</header>
-  <div class="face" style="--p:var(--${p || 'ADC'});${isOn(s, k) ? '' : 'opacity:.45'}">${body}${acts && `<div class="acts">${acts}</div>`}</div>
-  <footer>${k === 'sync' ? path(root(s, 'joined'), 'Probe*/sync_map.npy') : path((k === 'copy' ? '' : root(s, k === 'join' ? 'joined' : 'sorted')) + m.file(p || 'A'), m.file(p || 'A'))}${tabs.length ? `<div class="tabs">${tabs.map(([f, t]) => `<button data-k="f-${f}" data-do="face ${f}" aria-pressed="${face === f}">${t}</button>`).join('')}</div>` : ''}</footer>`);
+  const body = face === 'settings' ? m.before(s) : face === 'log' ? `<div class="log" tabindex="0" role="region" aria-label="Log">${lines}${c.is === 'failed' ? `<div class="bad"><span></span>torch.OutOfMemoryError: CUDA out of memory.</div><div class="bad"><span></span>Kilosort subprocess for ${dir(p)} exited with code 1</div>` : ''}</div>` : c.is === 'run' ? m.during(s, p, c) : m.after(s, p, c);
+  const again = `<button class="btn sm" data-k="again" data-do="again ${k} ${p}">Run again</button>`, idle = k === 'join' && p !== 'ADC' && !c.jobs[0]?.gone && c.is === 'done' && !Object.values(P.cell).some(q => q.p === p && !q.kept);
+  const acts = c.is === 'failed' && face === 'log' ? `<button class="btn pri sm" data-k="spare" data-do="spare ${p}">Run again, save memory</button>${again}` : c.is !== 'done' || k === 'sync' || face !== 'result' ? '' : (EDITOR[k] ? `<button class="btn pri sm" data-k="edit" data-do="open ${EDITOR[k][0]}">Open in ${EDITOR[k][0]}</button>` : '') + (still(s) ? again + (idle ? `<button class="btn sm" data-k="wipe" data-do="wipe ${p}">Delete <i>${gb(size(s, p))}</i></button>` : '') : '');
+  const tabs = k === 'sync' || !mine.some(q => busy(cellState(s, P, k, q))) ? [] : [...(k === 'align' ? [] : [['settings', 'Settings', 1]]), ['result', c.is === 'run' ? 'Progress' : 'Result', begun && c.is !== 'failed'], ['log', 'Log', begun]], sorts = Object.keys(s.tags);
+  const choose = (list, on, say) => `<div class="seg" role="group" aria-label="${say}">${list.map(([v, t, long, what]) => `<button data-k="q-${v}" data-do="${what}" aria-pressed="${v === on}" aria-label="${long}">${t}</button>`).join('')}</div>`, probes = live(s);
+  const which = k === 'sync' || !p ? '' : face === 'settings' ? (k !== 'sort' ? (tabs.length ? '<small>All probes</small>' : '') : probes.length > 1 ? choose([['all', 'All', 'All probes', 'only'], ...probes.map(q => [q, q, 'Only ' + full(q), 'only ' + q])], state.only || 'all', 'Settings for') : '') : mine.length > 1 ? choose(mine.map(q => [q, q, full(q), `cell ${k} ${q}`]), p, 'Probe') : '';
+  const file = all && mine.length !== 1 ? m.file('A').replace('ProbeA', 'Probe*') : m.file(p || 'A'), old = $('.log', el), up = old && old.scrollHeight - old.scrollTop - old.clientHeight > 8 ? old.scrollTop : null;          // the log stays at its last line unless you scrolled up
+  swap(el, `<header style="--p:var(--ink)"><h2>${m.optional ? toggle('on ' + k, isOn(s, k), m.name, 'so') : ''}${m.name}</h2>${which}${shut('op')}</header>${tabs.length ? `<div class="seg tabs" role="group" aria-label="View">${tabs.map(([f, t, on]) => `<button data-k="f-${f}" data-do="face ${f}" aria-pressed="${face === f}" ${on ? '' : 'disabled'}>${t}</button>`).join('')}</div>` : ''}
+  <div class="face ${isOn(s, k) ? '' : 'off'}" style="--p:var(--${all ? 'ink' : p || 'ADC'})">${k === 'sort' && sorts.length > 1 ? `<div class="f"><span>Show</span><div class="seg wrap" role="group" aria-label="Sort on screen">${sorts.map(t => `<button data-k="b-${t}" data-do="sorted ${t}" aria-pressed="${+t === s.sort}" ${still(s) ? '' : 'disabled'}>${esc(s.tags[t])}</button>`).join('')}</div></div>` : ''}${c.is === 'failed' && face === 'log' ? `<p><b>The GPU ran out of memory.</b> Kilosort can free it more often. That is slower, the result is the same.</p><div class="acts">${acts}</div>${body}` : body + (acts && `<div class="acts">${acts}</div>`)}</div>
+  <footer>${k === 'sync' ? path(root(s, 'joined'), 'Probe*/sync_map.npy') : path((k === 'copy' ? '' : root(s, k === 'join' ? 'joined' : 'sorted')) + file, file)}</footer>`);
   const log = $('.log', el); if (log) log.scrollTop = up ?? log.scrollHeight;
 }
+
+const spans = a => a.reduce((l, n) => { const q = l.at(-1); q && q[1] === n - 1 ? q[1] = n : l.push([n, n]); return l }, []).map(([x, y]) => x === y ? x : y - x < 2 ? `${x}, ${y}` : `${x}-${y}`).join(', ');       // 3, 4, 5, 9 reads 3-5, 9
 
 /* selection: yellow marks what the open panels are showing */
 function mark() {
@@ -955,30 +1109,31 @@ function mark() {
   const any = probe || o || op; $('#app').classList.toggle('busy', !!any || !!state.ops); $('#hint').hidden = !!any || !!state.ops || !S().recs.length;
 }
 const peek = (el, r, sec) => {                 // the value under the pointer, from the plot on screen
-  const s = S(), p = el.dataset.peek, k = (paint.plot || '').split('|')[1]; el.textContent = !r || s.off.includes(p) || !$(`.rec[data-id="${CSS.escape(r.id)}"] .st[data-p="${p}"]`)?.childElementCount || (silent(s, p, r) && (k === 'sync' || k === 'align')) ? '' :
-    k === 'sync' ? signed(wander(s.seed, p, r.id, r.min)[Math.floor(sec / 20)] || 0, 2) + ' ms' : k === 'align' ? worst(s, p, r, sec) + ' µs' : '';
+  const s = S(), p = el.dataset.peek, k = (paint.plot || '').split('|')[1]; el.innerHTML = !r || s.off.includes(p) || !$(`.rec[data-id="${CSS.escape(r.id)}"] .st[data-p="${p}"]`)?.childElementCount || (silent(s, p, r) && (k === 'sync' || k === 'align' || el.dataset.own)) ? el.dataset.own || '' :
+    k === 'sync' || el.dataset.own ? signed(wander(s.seed, p, r.id, r.min)[Math.floor(sec / 20)] || 0, 2) + ' ms' : k === 'align' ? worst(s, p, r, sec) + ' µs' : '';
 };
 
-function drawTitle() { $('#title').innerHTML = `${esc(S().name)}${ico('M2.5 5.5 8 11l5.5-5.5')}` }
+function drawTitle() { const s = S(); swap($('#title'), `${esc(s.name)}${Object.keys(s.tags).length > 1 ? `<small>${esc(s.tags[s.sort])}</small>` : ''}${ico('M2.5 5.5 8 11l5.5-5.5')}`) }
 function drawRuns() {
-  $('#runs').innerHTML = Object.entries(state.ses).map(([id, s]) => `<button data-do="load ${id}" aria-current="${id === state.cur}"><span>${s.recs.length ? esc(s.name) : '+ New session'}</span><small>${s.day}</small>${mini(s)}</button>`).join('') +
-    `<p>${S().recs.length ? `<label>Name<input type="text" id="called" value="${esc(S().name)}"></label>` : ''}<label>Project folder<input type="text" id="project" value="${esc(state.project)}"></label></p>`;
+  const spare = S().recs.length ? Object.keys(state.ses).findLast(k => !state.ses[k].recs.length) : state.cur, list = Object.entries(state.ses).filter(([id, s]) => s.recs.length || id === spare).sort(([, a], [, b]) => !a.recs.length - !b.recs.length);
+  const el = $('#runs'), html = list.map(([id, s]) => { const here = id === state.cur, at = state.line.indexOf(id), say = [s.day, at < 0 ? '' : s.t > 0 ? 'running' : ['next', 'next', 'third', 'fourth'][at] || 'later'].filter(Boolean).join(', '); return `<div class="ses ${here ? 'cur' : ''}"><button data-do="load ${id}" aria-current="${here}"><span>${s.recs.length ? esc(s.name) : '+ New session'}</span><small>${say}</small>${mini(s)}</button>${here && s.recs.length ? `<p><label>Name<input type="text" data-k="called" data-called value="${esc(s.name)}" ${still(s) ? '' : 'disabled'}></label><label>Project folder<input type="text" data-k="project" data-project value="${esc(state.project)}" ${state.line.length ? 'disabled' : ''}></label></p>` : ''}</div>` }).join('');
+  if (el.dataset.h !== html) { el.dataset.h = html; swap(el, html) }
 }
 
 /* ---------- operations view: how they link, not part of the app ---------- */
-const INFO = {                                 // reads, writes, settings in config.yaml, runs on, code, what goes wrong today, what to change
-  sync: [['sync pulses of every probe, all ADC inputs'], ['sync_map.npy', 'sync_drift.png', 'periods_samples.npy', 'events/'], ['adc_inputs'], 'any computer, about a minute', ['synchronize_probes()', 'first half'],
-    'Runs after Sort, so a loose sync cable shows up hours later. One lost pulse shifts the rest of that recording by up to 1.2 s.', 'Split it from Align and run it first. Compare every chirp with the ADC and skip the ones that differ. Count samples, not Open Ephys timestamps. Find the pulses on the ADC inputs you named, one recording at a time.'],
-  join: [['signals of every recording'], ['concat/', 'eeg.dat'], ['job_kwargs', 'target_fs'], 'disk', ['concatenate_probes()', 'downsample_probes()'],
-    'Ignores a recording added later and a new EEG rate. After a crash, the next run fails or keeps a half-empty EEG.', 'Trust the status file, not the existence of a file. Share the joined file between sorts.'],
-  sort: [['concat/'], ['kilosort/'], ['per_shank'], 'GPU', ['sort_probes_subprocess()'],
-    'One failed probe stops all others. With per_shank, finished probes are sorted again.', 'Each probe on its own. Read the phase from kilosort4.log. Kilosort settings go into config.yaml.'],
-  align: [['spike_times.npy', 'sync_map.npy'], ['adc_spike_times.npy'], [], 'any computer, seconds', ['synchronize_probes()', 'second half'],
-    'Divides spike samples by 30 kHz, which is only right for probes on the main clock’s headstage.', 'Look each sample up in the sync map.'],
-  copy: [['every file'], ['lab storage'], ['remote_output', 'copy_mode'], 'network', ['copy_to_remote()'],
-    'Waits for every probe. copy_mode “prompt” waits for the keyboard.', 'Copy each probe as soon as it is measured and aligned.'],
-  measure: [['concat/', 'kilosort/'], ['analyzer/', 'units.csv'], ['measure_*'], 'CPU', [], 'Not written yet.',
-    'Filter first, because concat/ is raw. Take each unit’s channels from Kilosort, which saves one full read. Run again after you merge or split units in phy.', `rec = load('concat/')
+const INFO = {                                 // reads, writes, settings in config.yaml (+ is new), runs on, code today and later, what goes wrong today, what to change
+  sync: [['sync pulses of every probe, all ADC inputs'], ['sync_map.npy', 'sync_drift.png', 'periods_samples.npy', '+events/'], ['+adc_inputs'], 'any computer, about a minute', ['synchronize_probes()', 'sync(session, probe)'],
+    'Runs after Sort, so a loose sync cable shows up hours later. One lost pulse shifts the rest of that recording by up to 1.2 s, and only the log says so.', 'Split it from Align and run it first. Compare every chirp with the ADC and skip the ones that differ. Count samples, not Open Ephys timestamps. Read each ADC input once and count its pulses for every threshold, so the number can follow the dashed line.'],
+  join: [['signals of every recording'], ['concat/', 'eeg.dat'], ['job_kwargs', 'target_fs'], 'disk', ['concatenate_probes()', 'join(session, probe)'],
+    'Ignores a recording added later and a new EEG rate. After a crash, the next run fails or keeps a half-empty EEG.', 'Trust the status file, not the existence of a file. Share the joined file between sorts. It is only a working copy, so it can go when nothing needs it.'],
+  sort: [['concat/'], ['kilosort/'], ['per_shank', '+kilosort_settings'], 'GPU', ['sort_probes_subprocess()', 'sort(session, probe)'],
+    'One failed probe stops all others. Sorting again writes over the old sort and over your work in phy.', 'Each probe on its own. Other settings get a new folder with its own name. Read the phase from kilosort4.log.'],
+  align: [['spike_times.npy', 'eeg.dat', 'sync_map.npy'], ['adc_spike_times.npy', '+eeg_times.npy'], [], 'any computer, seconds', ['synchronize_probes()', 'align(session, probe)'],
+    'Divides spike samples by 30 kHz, which is only right for probes on the main clock’s headstage. The EEG gets no ADC time.', 'Look each sample up in the sync map. Do the same for the EEG.'],
+  copy: [['every file'], ['lab storage'], ['remote_output'], 'network', ['copy_to_remote()', 'copy(session, probe)'],
+    'Waits for every probe. copy_mode “prompt” waits for the keyboard.', 'Copy each probe as soon as it is measured and aligned, and only what is new.'],
+  measure: [['concat/', 'kilosort/'], ['+analyzer/', '+units.csv'], ['+measure_*'], 'CPU', ['', 'measure(session, probe)'], 'Not written yet.',
+    'Filter first, because concat/ is raw. Take each unit’s channels from Kilosort, which saves one full read. Note when phy last saved, so merged units are measured again.', `rec = load('concat/')
 rec = highpass_filter(rec)
 rec = common_reference(rec)
 units = read_kilosort('kilosort/')
@@ -999,7 +1154,7 @@ const flow = W => {                            // boxes by their centre, links a
     for (const id in w) { box(id, x + w[id] / 2, y, w[id]); x += w[id] + (gap[id] || 0) + more }
     const { raw, join, sort, align, copy, lab } = at; box('sync', join.x, y2, 88); box('measure', sort.x, 23, 104); const { sync, measure } = at, mid = (join.r + sort.l) / 2;
     link('raw', 'join', [[raw.r, y], [join.l, y]], '~signals', (raw.r + join.l) / 2, y); link('raw', 'sync', [[raw.x, raw.b], [raw.x, y2], [sync.l, y2]], '~pulses', (raw.r + join.l) / 2, y2);
-    link('join', 'sort', [[join.r, y], [sort.l, y]], 'concat/', mid, y); link('join', 'measure', [[mid, y], [mid, 23], [measure.l, 23]]); link('join', '', [[join.x, join.t], [join.x, 52]], 'eeg.dat', join.x, 39);
+    link('join', 'sort', [[join.r, y], [sort.l, y]], 'concat/', mid, y); link('join', 'measure', [[mid, y], [mid, 23], [measure.l, 23]]); link('join', 'align', [[join.x + 26, join.b], [join.x + 26, 176], [align.x - 22, 176], [align.x - 22, align.b]], 'eeg.dat', mid, 176);
     link('sort', 'measure', [[sort.x, sort.t], [sort.x, measure.b]], 'kilosort/', sort.x, 74); link('sort', 'align', [[sort.r, y], [align.l, y]], 'spike_times.npy', (sort.r + align.l) / 2, y);
     link('sync', 'align', [[sync.r, y2], [align.x, y2], [align.x, align.b]], 'sync_map.npy', (sort.r + align.x) / 2, y2); link('sync', '', [[sync.x, sync.b], [sync.x, 258]], 'events/', sync.x, 271);
     link('measure', 'copy', [[measure.r, 23], [copy.x, 23], [copy.x, copy.t]], 'analyzer/ units.csv', (sort.r + align.x) / 2, 23); link('align', 'copy', [[align.r, y], [copy.l, y]], 'adc_spike_times.npy', (align.r + copy.l) / 2, y); link('copy', 'lab', [[copy.r, y], [lab.l, y]]);
@@ -1007,8 +1162,8 @@ const flow = W => {                            // boxes by their centre, links a
   }
   const L = 48, M = Math.max(156, W * .5), R = W - 43; box('raw', M, 23, 116); box('join', M, 123, 88); box('sync', L, 173, 88); box('sort', M, 223, 88); box('align', M, 331, 88); box('copy', M, 431, 88); box('lab', M, 507, 116); box('measure', R, 223, 84);
   const { raw, join, sync, sort, align, copy, lab, measure } = at;
-  link('raw', 'join', [[M, raw.b], [M, join.t]], '~signals', M, 73); link('raw', 'sync', [[raw.l, 23], [L, 23], [L, sync.t]], '~pulses', L, 73); link('join', 'sort', [[M, join.b], [M, sort.t]], 'concat/', M, 173); link('join', '', [[join.r, 123], [R - 34, 123]], 'eeg.dat', R + 4, 123); link('join', 'measure', [[M, 173], [R, 173], [R, measure.t]]);
-  link('sort', 'align', [[M, sort.b], [M, align.t]], 'spike_times.npy', M, 288); link('sync', 'align', [[L, sync.b], [L, 331], [align.l, 331]], 'sync_map.npy', L + 6, 223); link('align', 'copy', [[M, align.b], [M, copy.t]], 'adc_spike_times.npy', M, 381); link('copy', 'lab', [[M, copy.b], [M, lab.t]]);
+  link('raw', 'join', [[M, raw.b], [M, join.t]], '~signals', M, 73); link('raw', 'sync', [[raw.l, 23], [L, 23], [L, sync.t]], '~pulses', L, 73); link('join', 'sort', [[M, join.b], [M, sort.t]], 'concat/', M, 173); link('join', 'align', [[join.l, 131], [(L + M) / 2, 131], [(L + M) / 2, 321], [align.l, 321]], 'eeg.dat', (L + M) / 2, 262); link('join', 'measure', [[M, 173], [R, 173], [R, measure.t]]);
+  link('sort', 'align', [[M, sort.b], [M, align.t]], 'spike_times.npy', M + 14, 288); link('sync', 'align', [[L, sync.b], [L, 341], [align.l, 341]], 'sync_map.npy', L + 2, 223); link('align', 'copy', [[M, align.b], [M, copy.t]], 'adc_spike_times.npy', M, 381); link('copy', 'lab', [[M, copy.b], [M, lab.t]]);
   link('sort', 'measure', [[sort.r, 223], [measure.l, 223]]); link('measure', 'copy', [[R, measure.b], [R, 431], [copy.r, 431]], 'units.csv', R, 331);
   return { at, links, H: 530 };
 };
@@ -1019,25 +1174,24 @@ const drawFlow = () => {
   swap(el, `<svg aria-hidden="true">${links.map(q => `<g class="${q.a === k || q.b === k ? 'on' : ''}"><path d="M${q.pts.map(v => v.join(' ')).join('L')}"/>${head(q.pts)}</g>`).join('')}</svg>${links.filter(q => q.tag).map(q => `<${q.tag[0] === '~' ? 'small' : 'code'} class="${q.a === k || q.b === k ? 'on' : ''}" style="left:${q.x}px;top:${q.y}px">${q.tag.replace('~', '')}</${q.tag[0] === '~' ? 'small' : 'code'}>`).join('')}${Object.entries(at).map(([id, b]) => { const css = `style="left:${b.x}px;top:${b.y}px;width:${b.w}px"`; return INFO[id] ? `<button data-k="o-${id}" data-do="pick ${id}" aria-pressed="${id === k}" ${css}>${OP[id].name}</button>` : `<span ${css}>${names[id]}</span>` }).join('')}`);
 };
 const shown = s => { const { k } = state.ops, has = p => p && (k === 'sync' ? live(s).includes(p) : OP[k].jobs.some(j => wants(s, j, p))); return { k, p: [state.ops.p, ...live(s)].find(has) } };   // whose status file is open
+const BUILD = { join: 'spikeinterface 0.102.3', sort: 'kilosort 4.1.7', measure: 'spikeinterface 0.102.3' };
 const record = (s, k, p) => {                  // the small file that would stand behind one cell right now
-  if (k === 'sync') return { state: 'done', recordings: used(s).map(r => r.name), chirps: sum(used(s).filter(r => !silent(s, p, r)).map(chirps)), skipped: skipped(s, p).length, ...(mute(s, p).length ? { no_pulses: mute(s, p).map(r => r.name) } : {}), within_us: within(s, p), started: evening(-2) };
-  const P = plan(s); if (k === 'measure') {     // SpikeInterface already keeps one such file per measurement; this one points at them
-    const { is, jobs, m } = cellState(s, P, k, p), on = jobs.filter(j => j.is !== 'wait'); if (!on.length) return null;
-    return { state: { run: 'running', done: 'done', wait: 'waiting' }[is], made_from: Object.fromEntries(['join', 'sort'].map(n => { const q = P.cell[n + p]; return [n, evening(q.at + q.m)] })), runtime_s: Object.fromEntries(on.map(j => [MEASURE[j.j].ext.at(-1), j.is === 'done' ? Math.max(1, Math.round(j.m * 60)) : null])), started: evening(Math.min(...on.map(j => j.at))), ...(is === 'done' ? { took: dur(m) } : {}) };
-  }
-  const c = jobState(s, P, k, p); if (!c || c.is === 'wait') return null;
-  const o = { state: { run: 'running', done: 'done', failed: 'failed' }[c.is] }, { first, second, drift, apart, more } = s.set.sort, from = needs(s, k, p).map(n => { const q = P.cell[n + p]; return [n, evening(q.at + q.m)] });
-  if (k === 'join') o.recordings = used(s).map(r => r.name);
-  if (from.length) o.made_from = Object.fromEntries(k === 'align' ? [['sync', evening(-2)], ...from] : from);
-  if (k === 'sort') o.settings = { Th_universal: first, Th_learned: second, nblocks: drift, per_shank: !!apart, ...more };
-  if (k === 'copy') o.to = s.set.copy.to;
-  o.started = evening(c.at); if (c.is === 'done') o.took = dur(c.m); return o;
+  if (k === 'sync') return { state: 'done', recordings: used(s).map(r => r.name), chirps: sum(used(s).filter(r => !silent(s, p, r)).map(chirps)), skipped: skipped(s, p).length, ...(mute(s, p).length ? { no_pulses: mute(s, p).map(r => r.name) } : {}), within_us: within(s, p) };
+  const P = plan(s), all = k === 'measure', c = all ? cellState(s, P, k, p) : jobState(s, P, k, p), id = recipes(s), name = n => `${n}-${id(n, p).slice(0, 5)}`; if (!c || c.is === 'wait' || c.is === 'off') return null;
+  const jobs = all ? c.jobs.filter(j => j.is !== 'wait') : [], begin = all ? Math.min(...jobs.map(j => j.at)) : c.at, took = all ? sum(jobs.map(j => j.m)) : c.m; if (all && !jobs.length) return null;
+  const { first, second, drift, apart, more } = tuned(s, p), from = { join: [], sort: ['join'], measure: ['join', 'sort'], align: ['sync', 'sort'], copy: needs(s, 'copy', p).filter(n => !MEASURE[n]) }[k];
+  return {
+    id: name(all ? 'templates' : k), state: { run: 'running', done: 'done', failed: 'failed' }[c.is], ...(k === 'join' ? { recordings: used(s).map(r => r.name) } : { made_from: from.map(name) }),
+    ...(k === 'sort' ? { settings: { Th_universal: first, Th_learned: second, nblocks: drift, per_shank: !!apart, ...more }, skipped_channels: s.skip[p] || [] } : {}), ...(k === 'copy' ? { to: s.set.copy.to } : {}),
+    ...(all ? { merged_in_phy: s.phy[id('sort', p)] || 0, runtime_s: Object.fromEntries(jobs.map(j => [MEASURE[j.j].ext.at(-1), j.is === 'done' ? Math.max(1, Math.round(j.m * 60)) : null])) } : {}),
+    started: evening(begin), ...(c.is === 'done' ? { took: dur(took) } : c.is === 'run' ? { alive: evening(s.clock + s.t) } : { error: 'CUDA out of memory' }), computer: 'rig-1', ...(BUILD[k] ? { made_with: BUILD[k] } : {})
+  };
 };
 function paintRecord() {
   const s = S(), { k, p } = shown(s), r = p && record(s, k, p), el = $('#record'); if (!el) return;
-  const say = v => Array.isArray(v) ? `[${v.map(say).join(', ')}]` : v && typeof v === 'object' ? `{${Object.entries(v).map(([a, b]) => `"${a}": ${say(b)}`).join(', ')}}` : JSON.stringify(v);
+  const say = v => Array.isArray(v) ? `[${v.map(say).join(', ')}]` : v && typeof v === 'object' ? `{${Object.entries(v).map(([a, b]) => `"${a}": ${say(b)}`).join(', ')}}` : json(v);
   const html = `<h2>Status file <code>${dir(p || 'A')}/status/${k}.json</code></h2><pre>${r ? `{\n${Object.entries(r).map(([a, v]) => `  "${a}": ${esc(say(v))}`).join(',\n')}\n}` : 'no file yet'}</pre>` +
-    `<div class="keys">${[['', '', 'no file, or other settings', 0], ['', '66%', 'running', .66], ['', TICK, 'done with these settings', 1], ['need', 'failed', 'needs you', 1]].map(([c, t, n, f]) => `<div><span class="cell ${c}" style="--part:${f}"><span>${t}</span><span class="full">${t}</span></span>${n}</div>`).join('')}</div><p class="note">The board only draws these files, so a run on Quest looks the same.</p>`;
+    `<div class="keys">${[['todo', '', 'no file yet'], ['run', '66%', 'running'], ['done', TICK, 'done'], ['old', TICK, 'made from something else'], ['bad', 'failed', 'needs you'], ['bad', '<b>broken<br>off</b>', 'silent for a minute']].map(([c, t, n]) => `<div><span class="cell ${c}" style="--part:.66;--k:1"><span>${t}</span></span>${n}</div>`).join('')}</div><p class="note">The board only draws these files, so a run on Quest looks the same. A running job touches its file every 10 s.</p>`;
   if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html }
 }
 function drawTimes() {                         // three ways to run the same jobs, on one time scale
@@ -1053,47 +1207,85 @@ function drawTimes() {                         // three ways to run the same job
 function drawOps() {
   const el = $('#ops'), s = S(); el.hidden = !state.ops; if (!state.ops) return el.replaceChildren();
   if (!$('#flow')) el.innerHTML = '<div id="flow"></div><div id="facts"></div><div id="record"></div><div id="times"></div>';
-  const [reads, writes, set, on, code, now, next, core] = INFO[state.ops.k], c = a => a.map(x => /[/_.(]/.test(x) ? `<code>${x}</code>` : x).join(' ');
-  drawFlow(); $('#facts').innerHTML = `<h2>${OP[state.ops.k].name}</h2><dl>${[['Reads', c(reads)], ['Writes', c(writes)], ['Settings', c(set)], ['Runs on', on], ['Code', c(code)], ['Today', now], ['Change', next]].filter(r => r[1]).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>${core ? `<pre>${esc(core)}</pre>` : ''}`;
+  const [reads, writes, set, on, code, now, next, core] = INFO[state.ops.k], c = a => a.map(x => /[/_.(]/.test(x) ? `<span><code>${x.replace('+', '')}</code>${x[0] === '+' ? ' <small>new</small>' : ''}</span>` : x).join(' ');
+  drawFlow(); $('#facts').innerHTML = `<h2>${OP[state.ops.k].name}</h2><dl>${[['Reads', c(reads)], ['Writes', c(writes)], ['Settings', c(set)], ['Runs on', on], ['Today', (code[0] ? `<code>${code[0]}</code><br>` : '') + now], ['Change', `<code>${code[1]}</code><br>${next}`]].filter(r => r[1]).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>${core ? `<pre>${esc(core)}</pre>` : ''}`;
   delete $('#record').dataset.h; paintRecord(); live(s).length && used(s).length ? drawTimes() : $('#times').replaceChildren();
 }
-function draw() { drawTitle(); drawBoard(); paint.sig = paint.seen = null; drawProbe(); drawRec(); drawOp(); drawOps(); mark(); paint() }
+function draw() { S().was ||= json(shelf(S())); drawTitle(); drawBack(); drawBoard(); paint.sig = paint.seen = null; drawProbe(); drawRec(); drawOp(); drawOps(); mark(); paint() }
+
+/* ---------- undo: whatever you changed can be taken back. One place watches for changes, so no action has to think of it.
+   Results need no undo of their own: a cell is full whenever its recipe matches, so going back to a setting brings its result back. ---------- */
+const shelf = s => ({ set: s.set, own: s.own, skip: s.skip, recs: s.recs, off: s.off, sort: s.sort, tags: s.tags, phy: s.phy, names: s.names, cut: s.cut, name: s.name, project: state.project });
+const put = (s, v) => { for (const k in v) (k === 'project' ? state : s)[k] = v[k] };
+const changed = (a, b) => Object.keys({ ...a, ...b }).filter(k => json(a[k]) !== json(b[k]));
+const said = (a, b) => {                       // the change in words, for the tooltip
+  const k = changed(a, b).find(k => k !== 'sort' && k !== 'tags') || 'tags', [f] = changed(a[k], b[k]), q = k === 'set' && changed(a.set[f], b.set[f])[0];
+  if (k === 'recs') { const old = id => a.recs.find(r => r.id === id), r = b.recs.find(r => !old(r.id) || changed(old(r.id), r).length); return !r ? 'order of recordings' : !old(r.id) ? `add ${r.name}` : old(r.id).out !== r.out ? `${r.out ? 'leave out' : 'put back'} ${r.name}` : 'recording name' }
+  return { set: () => q === 'on' ? `${OP[f].name} ${b.set[f].on ? 'on' : 'off'}` : `${OP[f].name}, ${q === 'more' ? changed(a.set[f].more, b.set[f].more)[0] : WORD[q] || q}`, own: () => `settings of ${full(f)}`, skip: () => `channels of ${full(f)}`, off: () => { const p = [...a.off, ...b.off].find(p => a.off.includes(p) !== b.off.includes(p)); return `${full(p)} ${b.off.includes(p) ? 'off' : 'on'}` }, tags: () => 'name of the sort', phy: () => 'merge in phy', names: () => `name of input ${f}`, cut: () => `threshold of input ${f}` }[k]?.() || { name: 'session name', project: 'project folder' }[k];
+};
+const replan = (s, was) => { const now = json(shelf(s)); put(s, JSON.parse(was)); settle(s, true); put(s, JSON.parse(now)); s.t = 1e-6 };        // changed while it runs: what is finished stays, what runs goes on, the rest is planned again
+const note = e => {
+  const s = S(), t = performance.now(), where = /input|keydown/.test(e.type) ? e.target.dataset?.k || e.target.id : '', q = s.back.at(-1), sort = s.sort; if (json(shelf(s)) === s.was) return;
+  if (still(s)) follow(s); else replan(s, s.was); const now = json(shelf(s)); s.grace = null;
+  if (where && q?.where === where && t - q.t < 3000) { q.now = now; q.t = t } else s.back.push({ was: s.was, now, says: note.says || said(JSON.parse(s.was), JSON.parse(now)), where, t });      // typing a word is one step
+  note.says = ''; s.was = now; s.ahead = []; if (s.back.length > 60) s.back.shift(); drawBack(); if (sort !== s.sort || e.type !== 'pointerup') { drawTitle(); paint() }
+};
+const drawBack = () => { const s = S(), b = (says, name, way, icon) => says ? `<button data-k="${name}" data-do="back ${way}" aria-label="${name}: ${esc(says)}" data-tip="${name}: ${esc(says)}">${icon}</button>` : ''; swap($('#back'), b(s.grace?.says || s.back.at(-1)?.says, 'Undo', -1, UNDO) + b(s.ahead.at(-1)?.says, 'Redo', 1, REDO)) };
+const keep = ({ t, clock, count, kept, last, books, tags, phy, sent, begun, redo, fail }) => ({ t, clock, count, kept, last, books, tags, phy, sent, begun, redo, fail });      // the run and its results
+const risky = (says, done, f) => {             // what costs files is only set aside for ten seconds, so it can be taken back as well
+  const s = S(), was = json({ s: keep(s), line: state.line }); f(s); s.grace = { says, was }; draw(); toast(`${done} Undo within 10 s.`);
+  setTimeout(() => { if (s.grace?.was === was) { s.grace = null; drawBack() } launch() }, 10000);
+};
 
 /* ---------- actions ---------- */
-let playing = false, last = 0, dragged = false;
+let playing = false, last = 0, dragged = false, pulled = null;
 const calm = () => matchMedia('(prefers-reduced-motion:reduce)').matches;
 const go = on => { playing = on; last = performance.now(); if (on) requestAnimationFrame(tick); paint() };
+const launch = () => { const s = state.ses[state.line[0]]; if (!s || s.t > 0) return; s.t = 1e-6; if (s === S()) draw(); if (!playing) go(true) };      // the first in line has the computer
 function tick(now) {
-  if (!playing) return; const s = S(), P = plan(s); s.t += (now - last) / 1000 * Math.min(P.total / 5, 11); last = now;             // a full run takes about 45 s here
-  if (s.t >= P.total) { s.t = P.total; settle(s); playing = false; draw() } else paint(); if (playing) requestAnimationFrame(tick);
+  if (!playing) return; const s = state.ses[state.line[0]]; if (!s) return void (playing = false, paint()); const P = plan(s); s.t += (now - last) / 1000 * Math.min(P.total / 5, 11); last = now;             // a full run takes about 45 s here
+  if (s.t >= P.total) { s.t = P.total; settle(s); state.line.shift(); const next = state.ses[state.line[0]]; if (next) { next.clock = s.clock; next.t = 1e-6 } else playing = false; s === S() || next === S() ? draw() : paint() } else paint();
+  if (playing) requestAnimationFrame(tick);
 }
 const show = id => { if (innerWidth <= 1080) $(id).scrollIntoView({ block: 'nearest', behavior: calm() ? 'auto' : 'smooth' }) };
-const toast = m => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.id); toast.id = setTimeout(() => t.hidden = true, 3200) };
+const toast = m => { const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.id); toast.id = setTimeout(() => t.hidden = true, 4000) };
 const look = () => { drawRec(); if (state.open.probe === 'ADC') drawProbe(); mark() };                             // another moment: the pulses and the ADC inputs follow
 const openRec = (r, at) => { state.open.rec = { id: r.id, at: clamp(at, 0, r.min * 60) }; look(); show('#m-rec') };
 const firstLook = r => when(S().skips.find(k => k.r === r.id)?.n ?? chirps(r) >> 1);
 const cutTo = (n, v) => {                      // the dashed line follows the pointer; the counts follow the line
-  const q = GEAR[n], el = $('.cut'); state.cut[n] = v = clamp(v, 0, q.v); el.style.top = 92 - v / q.v * 84 + '%'; el.setAttribute('aria-valuenow', v.toFixed(2)); el.setAttribute('aria-valuetext', v.toFixed(2) + ' volts');
+  const s = S(), q = GEAR[n], el = $('.cut'); s.cut[n] = v = clamp(v, 0, q.v); el.style.top = 92 - v / q.v * 84 + '%'; el.setAttribute('aria-valuenow', v.toFixed(2)); el.setAttribute('aria-valuetext', v.toFixed(2) + ' volts');
   el.closest('.lane').lastElementChild.firstChild.textContent = v.toFixed(2) + ' V '; tell(n);
 };
 const tell = n => { const t = $(`.in p[data-n="${n}"]`); if (t) [t.textContent, t.className] = verdict(S(), n) };
 const locate = (el, x) => { const b = el.getBoundingClientRect(); return clamp((x - b.left) / b.width, 0, 1) };
 const move = (id, way) => { const a = S().recs, i = a.findIndex(r => r.id === id), j = i + way; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; draw() };
+const choose = (k, f, v) => {                  // one setting, for all probes or for the one you picked
+  const s = S(), p = k === 'sort' && state.only, deep = f in (MORE[k] || {}), all = deep ? s.set[k].more : s.set[k], same = deep ? all[f] ?? MORE[k][f] : all[f];
+  if (!p) { all[f] = v; return } const o = s.own[p] ||= {}, mine = deep ? o.more ||= {} : o; String(v) === String(same) ? delete mine[f] : mine[f] = v; if (o.more && !Object.keys(o.more).length) delete o.more; if (!Object.keys(o).length) delete s.own[p];
+};
+const appear = () => { if (!calm()) $$('.st svg, .cell[data-c^=sync]').forEach(el => el.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0)' }], { duration: 900, easing: 'ease-out' })) };      // Sync runs at once
 
 const act = {
+  back(e, way) {
+    const s = S(), g = s.grace; if (way < 0 && g) {                          // within ten seconds: who started in between keeps what is finished and waits again
+      const { s: old, line } = JSON.parse(g.was); if (old.t > 0) { for (const k of state.line) if (state.ses[k].t > 0) settle(state.ses[k]); state.line = [...line, ...state.line.filter(k => !line.includes(k))] } Object.assign(s, old, { grace: null }); s.was = json(shelf(s)); draw(); if (s.t > 0) go(true); return
+    }
+    const [from, to, a, b] = way < 0 ? [s.back, s.ahead, 'now', 'was'] : [s.ahead, s.back, 'was', 'now'], q = from.at(-1); if (!q) return; const old = JSON.parse(q[a]), v = JSON.parse(q[b]), keys = changed(old, v), part = k => json(old.set[k]) === json(v.set[k]);
+    if (!still(s) && !keys.every(k => ['names', 'cut'].includes(k) || (k === 'set' && part('join') && part('sort')) || (k === 'own' && !changed(old.own, v.own).some(p => locked('sort', p))))) return toast('Stop the run to change that');
+    to.push(from.pop()); const was = json(shelf(s)); put(s, Object.fromEntries(keys.map(k => [k, v[k]]))); for (const k in s.books) s.tags[k] ??= old.tags[k] || free(s, 'main'); if (still(s)) follow(s); else replan(s, was); s.was = json(shelf(s)); q.where = ''; draw();
+  },
   runs() { const o = $('#runs').hidden; if (o) drawRuns(); $('#runs').hidden = !o; $('#title').setAttribute('aria-expanded', o) },
-  load(e, id) { playing = false; state.cur = id; state.open = { probe: null, rec: null, op: null }; state.face = null; $('#runs').hidden = true; $('#title').setAttribute('aria-expanded', false); draw() },
-  add() {
-    const s = S(), more = [['openfield', 24, '2026-11-19_10-04-12'], ['track', 55, '2026-11-19_10-33-50'], ['sleep', 40, '2026-11-19_11-36-02'], ['rest', 9, '2026-11-18_12-52-30'], ['rest', 12, '2026-11-17_12-26-10'], ['rest', 10, '2026-11-12_16-14-05']];
-    if (!s.recs.length) { s.name = s.seed = 'sub-012 ses-' + pad(2 + Object.values(state.ses).filter(x => x.name.startsWith('sub-012')).length); s.day = '19 Nov'; s.probes = ['A', 'B']; s.recs = more.slice(0, 2).map(a => rec(...a)); state.ses['s' + (Object.keys(state.ses).length + 1)] = blank() }
-    else { const a = more.find(a => a[2].slice(0, 10) === s.recs[0].folder.slice(0, 10) && !s.recs.some(r => r.id === a[0])); if (!a) return toast('In the app this opens a folder picker'); s.recs.push(rec(...a)) }
-    draw(); if (!calm()) $$('.st svg, .cell[data-c^=sync] .full').forEach(el => el.animate([{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0)' }], { duration: 900, easing: 'ease-out' }));      // Sync runs at once
+  load(e, id) { state.cur = id; state.open = { probe: null, rec: null, op: null }; state.face = state.only = null; $('#runs').hidden = true; $('#title').setAttribute('aria-expanded', false); S().was = json(shelf(S())); draw() },
+  add() { const s = S(), a = fresh(s)[0]; if (!a) return toast(`Nothing new in ${root(s, 'raw')}`); s.recs.push(rec(...a)); draw(); appear() },
+  fresh(e, d) {                                // all recordings of that day become one session
+    note.says = 'new session'; const s = S(), names = Object.values(state.ses).filter(x => x !== s && x.recs.length).sort((a, b) => dayOf(b.recs[0]).localeCompare(dayOf(a.recs[0]))), near = names[0]; s.name = s.seed = 'sub-012 ses-' + pad(2 + names.filter(x => x.name.startsWith('sub-012')).length); s.day = date(d); s.probes = ['A', 'B']; s.recs = FOUND.filter(a => dayOf(a) === d).map(a => rec(...a));
+    if (near) { s.names = { ...near.names }; s.cut = { ...near.cut } } s.base = Object.fromEntries(s.probes.map(p => [p, recipes(s)('sort', p)])); if (Object.values(state.ses).every(x => x.recs.length)) state.ses['s' + (Object.keys(state.ses).length + 1)] = blank(); draw(); appear();       // the rig is the same, so the input names are too
   },
   use(e, p) { const s = S(); if (!still(s)) return toast('Stop the run to change its probes'); s.off = s.off.includes(p) ? s.off.filter(q => q !== p) : [...s.off, p]; draw() },
   probe(e, p) { state.open.probe = state.open.probe === p ? null : p; paint.seen = null; drawProbe(); mark(); paint(); if (state.open.probe) show('#m-probe'); if (state.open.rec) drawRec() },
   input(e, n) { const s = S(), { r, at } = moment(s); state.input = state.input === +n || n === '0' ? null : +n; const b = stepper(s, r), i = b.at(at); openRec(r, state.input && b.count && i >= 0 ? b.on(i) : at); paint() },      // look at one input next to the sync line
   quiet() { state.quiet = !state.quiet; drawProbe() },
-  auto() { delete state.cut[state.input]; look(); paint() },
+  auto() { delete S().cut[state.input]; look(); paint() },
   unit(e, p, id) {                             // from the arrows, or the nearest unit on the probe
     const s = S(), U = unitsOf(s, p); let u = U[id];
     if (!u) { const near = $$('circle', e.target.closest('.map')).map(c => { const b = c.getBoundingClientRect(); return [Math.hypot(b.x + b.width / 2 - e.clientX, b.y + b.height / 2 - e.clientY), c.dataset.u] }).sort((a, b) => a[0] - b[0])[0]; if (near[0] > 24) return; u = U[near[1]] }
@@ -1110,42 +1302,76 @@ const act = {
   zoom(e, v) { state.win = +v; drawRec() },
   move(e, w) { move(state.open.rec.id, +w) },
   leave() { const r = S().recs.find(x => x.id === state.open.rec.id); r.out = r.out ? 0 : 1; if (!used(S()).length) { r.out = 0; return toast('Keep at least one recording') } draw() },
-  op(e, k) { if (state.ops) return act.pick(e, k); const o = state.open.op; if (o && o.k === k && !o.p) return act.close(e, 'op'); state.open.op = { k, p: null }; if (!o || o.k !== k) state.face = null; paint.sig = null; drawOp(); mark(); paint(); show('#m-op') },
-  cell(e, k, p) { const o = state.open.op, on = e.target.closest('.cell'); if (state.ops && on) return act.pick(e, k, p); if (on && o && o.k === k && o.p === p) return act.close(e, 'op'); if (!o || o.k !== k) state.face = null; state.open.op = { k, p }; paint.sig = null; drawOp(); mark(); paint(); if (on) show('#m-op') },
+  op(e, k) { if (state.ops) return act.pick(e, k); if (state.open.op?.k === k) return act.close(e, 'op'); state.open.op = { k, p: null }; state.face = state.only = null; paint.sig = drawOp.at = null; drawOp(); mark(); paint(); show('#m-op') },
+  cell(e, k, p) {                              // the same cell again closes the panel, another one moves it there
+    const o = state.open.op, on = e.target.closest('.cell'), same = o?.k === k; if (state.ops && on) return act.pick(e, k, p); if (on && same && (state.only || o.p) === p) return act.close(e, 'op'); if (!same) state.face = null; state.only = same && k === 'sort' && p !== 'ADC' && o.p !== p ? p : null; state.open.op = { k, p }; paint.sig = drawOp.at = null; drawOp(); mark(); paint(); if (on) show('#m-op') },
+  problem() {                                  // one after the other, each opens the cell that explains it
+    const s = S(), all = problems(s), at = all.findIndex(b => state.open.op?.k === b.k && state.open.op.p === b.p), b = all[(at + 1) % all.length]; if (state.ops) act.ops(); state.face = null; state.open.op = { k: b.k, p: b.p }; paint.sig = drawOp.at = null; drawOp(); mark(); paint(); show('#m-op');
+  },
   on(e, k) { const s = S(); s.set[k].on = s.set[k].on ? 0 : 1; draw() },
-  set(e, k, f, v) { S().set[k][f] = v !== '' && !isNaN(v) ? +v : v; drawOp(); paint() },
-  drop(e, k) { delete S().set.sort.more[k]; drawOp(); paint() },
-  face(e, f) { state.face = f; drawOp() },
-  close(e, w) { state.open[w] = null; ({ probe: drawProbe, rec: drawRec, op: drawOp })[w](); if (w === 'probe' && state.open.rec) drawRec(); mark(); paint() },
-  start() { const s = S(); s.fail = null; s.t = s.t || 1e-6; state.face = null; draw(); go(true) },
-  stop() { settle(S()); playing = false; draw(); toast('Stopped. Finished cells are kept.') },
-  again(e, k, p) { const s = S(); for (const j of OP[k].jobs) delete s.kept[key(s, j, p)]; act.start() },
-  open(e, w) { const q = Object.values(EDITOR).find(q => q[0] === w); toast(q ? `Would run: ${q[1]} ${dir(state.open.op.p || live(S())[0])}/${q[2]}${w === 'phy' ? '. Merge or split units there, and Measure runs again for this probe.' : ''}` : `Would open ${S().name} in ${w}`) },
+  only(e, p) { state.only = p || null; if (p) state.open.op.p = p; drawOp(); paint() },
+  same(e, p) { delete S().own[p]; drawOp(); paint() },
+  set(e, k, f, v) { choose(k, f, v !== '' && !isNaN(v) ? +v : v); drawOp(); paint() },
+  drop(e, k, f) { if (k === 'sort' && state.only) choose(k, f, MORE[k][f]); else delete S().set[k].more[f]; drawOp(); paint() },
+  sorted(e, id) { const s = S(); if (+id === s.sort) return; if (!s.books[id]) return; note.says = `show ${s.tags[id]}`; reopen(s, id); draw() },
+  face(e, f) { state.face = f; const c = state.open.op, s = S(); if (f === 'settings' && c.k === 'sort' && s.fail?.p === c.p) state.only = c.p; drawOp(); paint() },       // a failed probe gets settings of its own, the others keep theirs
+  close(e, w) { state.open[w] = null; if (w === 'op') state.only = null; ({ probe: drawProbe, rec: drawRec, op: drawOp })[w](); if (w === 'probe' && state.open.rec) drawRec(); mark(); paint() },
+  start() {                                    // one session at a time has the computer, the others wait in line
+    const s = S(), id = state.cur, first = state.ses[state.line[0]]; if (first && first !== s) { if (!state.line.includes(id)) state.line.push(id); s.fail = null; draw(); if (!playing) go(true); return }
+    state.line = [id, ...state.line.filter(k => k !== id)]; s.fail = s.grace = null; s.t = s.t || 1e-6; state.face = null; draw(); go(true);
+  },
+  stop() {
+    const s = S(), id = state.cur; if (status(s, plan(s)) === 'waits') { state.line = state.line.filter(k => k !== id); return draw() }
+    playing = false; risky('stop', 'Stopped. Finished cells are kept.', () => { settle(s); state.line = state.line.filter(k => k !== id) });
+  },
+  again(e, k, p) { const s = S(), id = recipes(s); s.redo = OP[k].jobs.filter(j => wants(s, j, p)).map(j => id(j, p)); s.fail = null; act.start() },         // the old result stays until the new one is complete
+  spare(e, p) { state.only = p; choose('sort', 'clear_cache', 'yes'); state.only = null; act.start() },
+  wipe(e, p) { risky('delete the joined file', `Deleted, ${gb(size(S(), p))} free.`, s => { s.kept[recipes(s)('join', p)].gone = 1 }) },
+  open(e, w) {
+    const q = Object.values(EDITOR).find(q => q[0] === w), s = S(), p = state.open.op?.p || live(s)[0]; if (!q) return toast(`Would open ${s.name} in ${w}`); if (w !== 'phy' || !still(s)) return toast(`Would run: ${q[1]} ${dir(p)}/${q[2]}`);
+    const id = recipes(s)('sort', p); s.phy = { ...s.phy, [id]: (s.phy[id] || 0) + 1 }; draw(); toast(`Would open phy. Say you merge two units there: ${full(p)} needs Measure and Copy again.`);
+  },
   folder(e) { toast('Would open ' + e.target.closest('.path').dataset.tip) },
-  play() { const s = S(), is = status(s, plan(s)); if (is === 'empty') return; if (playing) return go(false); if (is === 'done') { s.kept = {}; s.sent = {}; s.clock = 0 } act.start() },
+  play() { const s = S(), is = status(s, plan(s)); if (playing) return go(false); if (state.line.length) return go(true); if (is === 'empty') return; if (is === 'done') reset(s); act.start() },
   ops() { state.ops = state.ops ? null : { k: 'sync', p: null }; if (state.ops) { state.open = { probe: null, rec: null, op: null }; scrollTo({ top: 0, behavior: calm() ? 'auto' : 'smooth' }) } $('#see').setAttribute('aria-pressed', !!state.ops); draw() },
   pick(e, k, p) { state.ops = { k, p: p || state.ops.p }; drawOps(); mark(); paint() }
 };
+const reset = s => {                            // the sketch starts this session from nothing
+  Object.assign(s, { t: 0, clock: 0, kept: {}, last: {}, books: {}, phy: {}, sent: {}, begun: {}, redo: [], fail: null, grace: null }); s.tags = { [s.sort]: s.tags[s.sort] }; s.was = json(shelf(s));
+};
 addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (!e.target.closest('.runs,#title')) { $('#runs').hidden = true; $('#title').setAttribute('aria-expanded', false) } if (b && !b.disabled) { const [f, ...a] = b.dataset.do.split(' '); act[f](e, ...a) } });
-addEventListener('input', e => {
-  const d = e.target.dataset, s = S();
-  if (e.target.id === 'scrub') { const was = still(s), v = e.target.value / 1000; playing = false; s.fail = null; s.kept = {}; s.sent = {}; s.clock = 0; s.t = v * plan(s).total; if (v >= 1) settle(s); was !== still(s) ? draw() : paint(); return }
-  if (e.target.id === 'called') { s.name = e.target.value.trim() || 'Untitled'; drawTitle(); drawOp(); return }
-  if (e.target.id === 'project') { state.project = e.target.value.trim().replace(/\/+$/, ''); return }
-  if (d.input) { state.names[d.input] = e.target.value; tell(d.input); if (state.open.rec) drawRec(); return paint() }
-  if (d.ks) { s.set.sort.more[d.ks] = e.target.value; return paint() }
-  if (d.set) { const [k, f] = d.set.split(' '); s.set[k][f] = e.target.type === 'number' ? +e.target.value : e.target.value; paint() }
-  if ('name' in d) { const r = s.recs.find(x => x.id === state.open.rec.id); r.name = e.target.value; const h = $(`.rec[data-id="${CSS.escape(r.id)}"] .rh`); if (!r.out) h.firstChild.textContent = (r.name || '') + ' ' }
+addEventListener('input', e => {                // names follow every letter. Values wait for Enter or until you leave the field, so a half-typed number never counts
+  const d = e.target.dataset, s = S(), v = e.target.value;
+  if (e.target.id === 'scrub') { const was = status(s, plan(s)), first = state.ses[state.line[0]]; if (first && first !== s) settle(first); playing = false; pulled ??= json(keep(s)); Object.assign(s, JSON.parse(pulled));      // ahead goes on from here, before the start begins from nothing
+    s.t = plan(s).total - (1 - v / 1000) * plan(s, 1, true).total; if (s.t < 0) { reset(s); s.t = v / 1000 * plan(s).total } const P = plan(s); if (s.t >= P.total) { s.t = P.total; settle(s) } s.fail = null; state.line = s.t > 0 ? [state.cur] : []; s.was = json(shelf(s)); was !== status(s, plan(s)) ? draw() : paint(); return
+  }
+  if ('called' in d) { s.name = v.trim() || 'Untitled'; drawTitle(); drawOp(); return }
+  if ('project' in d) { state.project = v.trim().replace(/\/+$/, ''); return }
+  if ('tag' in d) { s.tags[s.sort] = v; drawTitle(); return }
+  if (d.input) { s.names[d.input] = v; tell(d.input); if (state.open.rec) drawRec(); return paint() }
+  if ('name' in d) { const r = s.recs.find(x => x.id === state.open.rec.id); r.name = v; const h = $(`.rec[data-id="${CSS.escape(r.id)}"] .rh`); if (!r.out) h.firstChild.textContent = (r.name || '') + ' ' }
 });
 addEventListener('change', e => {
-  const d = e.target.dataset, s = S();
-  if (d.input) drawOp()
-  if (d.skip) { s.skip[d.skip] = [...new Set((e.target.value.match(/\d+(\s*-\s*\d+)?/g) || []).flatMap(x => { const [a, b = a] = x.split('-').map(Number); return Array.from({ length: clamp(b - a + 1, 1, 384) }, (_, i) => a + i) }).filter(n => n < 384))].sort((a, b) => a - b); e.target.value = s.skip[d.skip].join(', '); const is = cellState(s, plan(s), 'sort', d.skip).is === 'done'; $('#m-probe .map').outerHTML = contactMap(s, d.skip, is); $('#m-probe header small').textContent = contacts(s, d.skip, is); paint() }
-  if ('more' in d && e.target.value) { s.set.sort.more[e.target.value] = KS[e.target.value]; drawOp(); paint(); $(`[data-ks="${e.target.value}"]`)?.select() }
+  const f = e.target, d = f.dataset, s = S(), v = f.value; pulled = null;
+  if (d.input) drawOp();
+  if ('tag' in d) { const t = v.trim().replace(/[^\w.-]+/g, '-') || 'sort', others = Object.entries(s.tags).filter(([k]) => +k !== s.sort).map(([, t]) => t); s.tags[s.sort] = ''; s.tags[s.sort] = others.includes(t) ? free(s, t) : t; if (others.includes(t)) toast(`${t} exists, so this one is ${s.tags[s.sort]}`); drawTitle(); drawOp() }
+  if (d.set || d.ks) {
+    const [k, set] = (d.set || d.ks).split(' '), number = f.type === 'number'; if (number ? !(+v > 0) : !v.trim()) toast(number ? 'A number above 0' : 'This cannot be empty'); else { choose(k, set, number ? +v : v.trim()); drawOp(); paint() }
+  }
+  if (d.skip) {
+    const all = [...new Set((v.match(/\d+(\s*-\s*\d+)?/g) || []).flatMap(x => { const [a, b = a] = x.split('-').map(Number), from = Math.min(a, b); return Array.from({ length: Math.min(Math.abs(b - a), 999) + 1 }, (_, i) => from + i) }))], good = all.filter(n => n < 384).sort((a, b) => a - b); if (good.length < all.length || /[a-z]/i.test(v)) toast('Channels are numbered 0 to 383');
+    s.skip[d.skip] = good; drawProbe(); paint();
+  }
+  if (d.more && v) { choose(d.more, v, MORE[d.more][v]); if (d.more === 'sort' && state.only) ((s.own[state.only] ||= {}).more ||= {})[v] = MORE.sort[v]; drawOp(); $(`[data-ks="${d.more} ${v}"]`)?.select(); f.value = '' }
+  if (d.set || d.ks || d.skip || 'tag' in d) f.value = f.defaultValue;                              // the field shows what counts now
 });
 addEventListener('keydown', e => {
-  if (e.key === 'Escape') { if (!$('#runs').hidden) return act.runs(); const w = ['op', 'rec', 'probe'].find(w => state.open[w]); if (w) act.close(e, w) }
-  const c = e.target.closest?.('.cut'), by = { ArrowUp: .02, ArrowDown: -.02, PageUp: .1, PageDown: -.1, Home: -1, End: 1 }[e.key]; if (c && by) { e.preventDefault(); const n = +c.dataset.cut; cutTo(n, cutAt(n) + by * GEAR[n].v); look(); paint() }
+  if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key) && !e.target.closest?.('input[type=text],input[type=number]')) { e.preventDefault(); act.back(e, e.shiftKey || /y/i.test(e.key) ? 1 : -1) }
+  if (e.key === 'Escape') {
+    if (drag?.on || brush || cut) { if (cut) { const c = S().cut; cut.was === undefined ? delete c[cut.n] : c[cut.n] = cut.was; look() } if (brush) drawProbe(); if (drag?.on) draw(); drag = brush = cut = null; return }        // let go: nothing has changed
+    if (!$('#runs').hidden) return act.runs(); const w = ['op', 'rec', 'probe'].find(w => state.open[w]); if (w) act.close(e, w);
+  }
+  const c = e.target.closest?.('.cut'), by = { ArrowUp: .02, ArrowDown: -.02, PageUp: .1, PageDown: -.1, Home: -1, End: 1 }[e.key]; if (c && by) { e.preventDefault(); const n = +c.dataset.cut; cutTo(n, cutAt(S(), n) + by * GEAR[n].v); look(); paint() }
   const h = e.target.closest?.('.rh'); if (h && e.altKey && /Arrow(Left|Right)/.test(e.key) && still(S())) { e.preventDefault(); move(h.closest('.rec').dataset.id, e.key === 'ArrowLeft' ? -1 : 1) }
 });
 addEventListener('resize', () => { if (state.ops) drawFlow() });
@@ -1153,8 +1379,8 @@ addEventListener('resize', () => { if (state.ops) drawFlow() });
 /* drag a recording: its whole column moves, strips included */
 let drag = null, brush = null, cut = null;
 addEventListener('pointerdown', e => {
-  const h = e.target.closest('.rh'), c = e.target.closest('rect[data-ch]'); dragged = false;
-  const t = e.target.closest('.cut'); if (t) { cut = { n: +t.dataset.cut, box: t.parentElement.getBoundingClientRect() }; e.preventDefault(); t.focus({ preventScroll: true }) }
+  const h = e.target.closest('.rh'), c = e.target.closest('rect[data-ch]'); dragged = false; pulled = null;
+  const t = e.target.closest('.cut'); if (t) { cut = { n: +t.dataset.cut, box: t.parentElement.getBoundingClientRect(), was: S().cut[t.dataset.cut] }; e.preventDefault(); t.focus({ preventScroll: true }) }
   if (h && still(S())) drag = { el: h.closest('.rec'), x: e.clientX, on: false };
   if (c && still(S())) { document.activeElement?.blur(); const s = S(), p = state.open.probe, set = new Set(s.skip[p]), n = +c.dataset.ch; brush = { p, set, add: !set.has(n) }; stroke(c) }
 });
@@ -1177,16 +1403,20 @@ addEventListener('pointermove', e => {
   if (t && t.dataset.tip && e.pointerType === 'mouse') { const b = t.getBoundingClientRect(); tip.hidden = false; tip.textContent = t.dataset.tip; const w = tip.offsetWidth / 2 + 8; tip.style.left = clamp(b.left + b.width / 2, w, innerWidth - w) + 'px'; tip.style.top = b.top - 6 + 'px' } else tip.hidden = true;
 });
 addEventListener('pointerup', () => {
+  pulled = null;
   if (cut) { cut = null; look(); paint() }
   if (brush) { S().skip[brush.p] = [...brush.set].sort((a, b) => a - b); brush = null; drawProbe(); paint() }
   if (drag?.on) { const ids = $$('.rec').map(r => r.dataset.id); S().recs.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)); draw(); setTimeout(() => dragged = false) } drag = null;
 });
-addEventListener('pointercancel', () => { if (drag?.on) draw(); drag = brush = cut = null });
+for (const t of ['click', 'input', 'change', 'keydown', 'pointerup']) addEventListener(t, note);
+addEventListener('pointercancel', () => { if (drag?.on) draw(); if (brush) drawProbe(); drag = brush = cut = null });
 
-/* two sessions from earlier days: one finished, one with a probe that failed while the others went on */
+/* what each session found so far, then two from earlier days: one finished, one with a probe that failed while the others went on */
+for (const s of Object.values(state.ses)) s.base = Object.fromEntries(s.probes.map(p => [p, recipes(s)('sort', p)]));
 {
   const { s1, s2 } = state.ses; for (const s of [s1, s2]) { s.t = plan(s).total; settle(s) }
-  s1.fail = { j: 'sort', p: 'C', at: s1.kept[key(s1, 'sort', 'C')].at }; for (const j in JOB) { delete s1.sent[key(s1, j, 'C') + s1.set.copy.to]; if (j !== 'join' && j !== 'eeg') delete s1.kept[key(s1, j, 'C')] }
+  const id = recipes(s1), after = Object.keys(JOB).filter(j => !['sync', 'join', 'eeg'].includes(j)).map(j => [j, id(j, 'C')]), sent = needs(s1, 'copy', 'C').map(n => address(s1, id, n, 'C'));
+  s1.fail = { j: 'sort', p: 'C', at: s1.kept[id('sort', 'C')].at }; for (const [j, r] of after) { delete s1.kept[r]; delete s1.last[j + 'C'] } for (const a of sent) delete s1.sent[a]; delete s1.books[1].at.C;
 }
 /* keep what the viewer did if this page is updated while open */
 const boot = d => { if (d?.version === state.version) Object.assign(state, d); $('#see').setAttribute('aria-pressed', !!state.ops); draw() };
