@@ -359,11 +359,11 @@ option{background:var(--card);color:var(--ink)}
 .ops dl{display:grid;grid-template-columns:5em minmax(0,1fr);gap:7px 10px}
 .ops dt{color:var(--soft)}
 .ops dd code{color:var(--ink);margin-right:8px}
-.ops pre{font:13px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--tile);border-radius:8px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:12px}
+.ops pre{font:13px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace;background:var(--tile);border-radius:8px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:12px}.ops pre i{font-style:normal;color:var(--soft)}
 #record .note,.ops dl+pre{margin-top:12px}
 .keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px 14px;font-size:15px}
 .keys div{display:flex;align-items:center;gap:9px;line-height:1.2}
-.keys .cell{flex:none;width:82px;height:36px;border-radius:5px;--p:var(--A);font-size:14px}.keys .bad span{gap:5px}.keys .bad b{font-size:14px}
+.keys .cell{flex:none;width:94px;height:36px;border-radius:5px;--p:var(--A);font-size:14px}.keys .bad span{gap:5px}
 .keys .run span{bottom:11px;font-size:14px}.keys .run::before{bottom:7px;height:6px}
 #times p{margin:0 0 5px}
 .lanes3{display:grid;grid-template-columns:3.9em minmax(0,1fr);gap:3px 10px;align-items:center;margin-bottom:12px}
@@ -1124,9 +1124,9 @@ const INFO = {                                 // reads, writes, settings in con
   sync: [['sync pulses of every probe, all ADC inputs'], ['sync_map.npy', 'sync_drift.png', 'periods_samples.npy', '+events/'], ['+adc_inputs'], 'any computer, about a minute', 'sync(name, config)',
     'One lost pulse shifts the rest of that recording by up to 1.2 s, and only the log says so.', 'Compare every chirp with the ADC and skip the ones that differ. Count samples, not Open Ephys timestamps. Read each ADC input once and count its pulses for every threshold, so the number can follow the dashed line.'],
   join: [['signals of every recording'], ['concat/', 'eeg.dat'], ['job_kwargs', 'target_fs'], 'disk', 'join(name, config)',
-    'Ignores a recording added later and a new EEG rate.', 'Trust the status file, not the existence of a file. Share the joined file between sorts. It is only a working copy, so it can go when nothing needs it.'],
+    'The joined file is as big as all recordings together, and it stays.', 'Share it between sorts. It is only a working copy, so it can go when nothing needs it.'],
   sort: [['concat/'], ['kilosort/'], ['per_shank', '+kilosort_settings'], 'GPU', 'sort(name, config)',
-    'Sorting again writes over the old sort and over your work in phy.', 'Other settings get a new folder with its own name. Read the phase from kilosort4.log.'],
+    'There is room for one sort. To sort again you set overwrite, and that also replaces your work in phy.', 'Other settings get a new folder with its own name. Read the phase from kilosort4.log.'],
   align: [['spike_times.npy', 'eeg.dat', 'sync_map.npy'], ['adc_spike_times.npy', '+eeg_times.npy'], [], 'any computer, seconds', 'align(name, config)',
     'Divides spike samples by 30 kHz, which is only right for probes on the main clock’s headstage. The EEG gets no ADC time.', 'Look each sample up in the sync map. Do the same for the EEG.'],
   copy: [['every file'], ['lab storage'], ['remote_output', 'copy_joined'], 'network', 'copy(name, config)',
@@ -1173,24 +1173,28 @@ const drawFlow = () => {
   swap(el, `<svg aria-hidden="true">${links.map(q => `<g class="${q.a === k || q.b === k ? 'on' : ''}"><path d="M${q.pts.map(v => v.join(' ')).join('L')}"/>${head(q.pts)}</g>`).join('')}</svg>${links.filter(q => q.tag).map(q => `<${q.tag[0] === '~' ? 'small' : 'code'} class="${q.a === k || q.b === k ? 'on' : ''}" style="left:${q.x}px;top:${q.y}px">${q.tag.replace('~', '')}</${q.tag[0] === '~' ? 'small' : 'code'}>`).join('')}${Object.entries(at).map(([id, b]) => { const css = `style="left:${b.x}px;top:${b.y}px;width:${b.w}px"`; return INFO[id] ? `<button data-k="o-${id}" data-do="pick ${id}" aria-pressed="${id === k}" ${css}>${OP[id].name}</button>` : `<span ${css}>${names[id]}</span>` }).join('')}`);
 };
 const shown = s => { const { k } = state.ops, has = p => p && (k === 'sync' ? live(s).includes(p) : OP[k].jobs.some(j => wants(s, j, p))); return { k, p: [state.ops.p, ...live(s)].find(has) } };   // whose status file is open
-const BUILD = { join: 'spikeinterface 0.102.3', sort: 'kilosort 4.1.7', measure: 'spikeinterface 0.102.3' };
-const record = (s, k, p) => {                  // the small file that would stand behind one cell right now
-  if (k === 'sync') return { state: 'done', recordings: used(s).map(r => r.name), chirps: sum(used(s).filter(r => !silent(s, p, r)).map(chirps)), skipped: skipped(s, p).length, ...(mute(s, p).length ? { no_pulses: mute(s, p).map(r => r.name) } : {}), within_us: within(s, p) };
-  const P = plan(s), all = k === 'measure', c = all ? cellState(s, P, k, p) : jobState(s, P, k, p), id = recipes(s), name = n => `${n}-${id(n, p).slice(0, 5)}`; if (!c || c.is === 'wait' || c.is === 'off') return null;
-  const jobs = all ? c.jobs.filter(j => j.is !== 'wait') : [], begin = all ? Math.min(...jobs.map(j => j.at)) : c.at, took = all ? sum(jobs.map(j => j.m)) : c.m; if (all && !jobs.length) return null;
-  const { first, second, drift, apart, more } = tuned(s, p), from = { join: [], sort: ['join'], measure: ['join', 'sort'], align: ['sync', 'sort'], copy: needs(s, 'copy', p).filter(n => !MEASURE[n]) }[k];
-  return {
-    id: name(all ? 'templates' : k), state: { run: 'running', done: 'done', failed: 'failed' }[c.is], ...(k === 'join' ? { recordings: used(s).map(r => r.name) } : { made_from: from.map(name) }),
-    ...(k === 'sort' ? { settings: { Th_universal: first, Th_learned: second, nblocks: drift, per_shank: !!apart, ...more }, skipped_channels: s.skip[p] || [] } : {}), ...(k === 'copy' ? { to: s.set.copy.to } : {}),
-    ...(all ? { merged_in_phy: s.phy[id('sort', p)] || 0, runtime_s: Object.fromEntries(jobs.map(j => [MEASURE[j.j].ext.at(-1), j.is === 'done' ? Math.max(1, Math.round(j.m * 60)) : null])) } : {}),
-    started: evening(begin), ...(c.is === 'done' ? { took: dur(took) } : c.is === 'run' ? { alive: evening(s.clock + s.t) } : { error: 'CUDA out of memory' }), computer: 'rig-1', ...(BUILD[k] ? { made_with: BUILD[k] } : {})
+const VERSIONS = { pipeline: '0.2.0', spikeinterface: '0.102.3', kilosort: '4.1.7', torch: '2.11.0' };
+const record = (s, k, p) => {                  // the file behind one cell right now: what status.py writes today, and what later steps add
+  const c = k === 'sync' ? { is: 'done', jobs: [{ is: 'done', part: 1, at: 0, m: .1 }] } : cellState(s, plan(s), k, p), jobs = c.jobs.filter(j => j.is !== 'wait'), all = used(s); if (!all.length || !jobs.length || ['wait', 'off'].includes(c.is)) return null;
+  const { first, second, drift, apart, more } = tuned(s, p), start = Date.parse(all[0].folder.slice(0, 10) + 'T18:00Z') + Math.min(...jobs.map(j => j.at)) * 6e4;
+  const today = {
+    state: { run: 'running' }[c.is] || c.is, started: new Date(start).toISOString().slice(0, 19).replace('T', ' ') + '+00:00', computer: 'rig-1',
+    ...(k === 'copy' ? {} : { recordings: all.map(r => [r.folder, Math.round(r.min * 60 * (p === 'ADC' ? 30300.5 : 30000))]) }),
+    settings: p === 'ADC' ? {} : { join: { target_fs: s.set.join.hz || null }, sort: { per_shank: !!apart }, align: { per_shank: !!apart }, copy: { copy_joined: !!s.set.copy.joined } }[k] || {}, versions: VERSIONS,
+    ...(c.is === 'failed' ? { error: `RuntimeError: Kilosort failed: OutOfMemoryError: CUDA out of memory (see logs/kilosort_${dir(p)}.log)` } : {}), ...(c.is === 'run' ? {} : { seconds: Math.round(sum(jobs.map(j => j.part * j.m)) * 60) })
   };
+  const later = {
+    sync: () => ({ chirps: sum(all.filter(r => !silent(s, p, r)).map(chirps)), skipped: skipped(s, p).length, ...(mute(s, p).length ? { no_pulses: mute(s, p).map(r => r.folder) } : {}), within_us: within(s, p) }),
+    sort: () => ({ kilosort_settings: { Th_universal: first, Th_learned: second, nblocks: drift, ...more }, skipped_channels: s.skip[p] || [] }),
+    measure: () => ({ merged_in_phy: s.phy[recipes(s)('sort', p)] || 0, runtime_s: Object.fromEntries(jobs.map(j => [MEASURE[j.j].ext.at(-1), j.is === 'done' ? Math.max(1, Math.round(j.m * 60)) : null])) })
+  }[k]?.() || {};
+  return { today, later };
 };
 function paintRecord() {
   const s = S(), { k, p } = shown(s), r = p && record(s, k, p), el = $('#record'); if (!el) return;
-  const say = v => Array.isArray(v) ? `[${v.map(say).join(', ')}]` : v && typeof v === 'object' ? `{${Object.entries(v).map(([a, b]) => `"${a}": ${say(b)}`).join(', ')}}` : json(v);
-  const html = `<h2>Status file <code>${dir(p || 'A')}/status/${k}.json</code></h2><pre>${r ? `{\n${Object.entries(r).map(([a, v]) => `  "${a}": ${esc(say(v))}`).join(',\n')}\n}` : 'no file yet'}</pre>` +
-    `<div class="keys">${[['todo', '', 'no file yet'], ['run', '66%', 'running'], ['done', TICK, 'done'], ['old', TICK, 'made from something else'], ['bad', 'failed', 'needs you'], ['bad', '<b>broken<br>off</b>', 'silent for a minute']].map(([c, t, n]) => `<div><span class="cell ${c}" style="--part:.66;--k:1"><span>${t}</span></span>${n}</div>`).join('')}</div><p class="note">The board only draws these files, so a run on Quest looks the same. A running job touches its file every 10 s.</p>`;
+  const say = v => Array.isArray(v) ? `[${v.map(say).join(', ')}]` : v && typeof v === 'object' ? `{${Object.entries(v).map(([a, b]) => `"${a}": ${say(b)}`).join(', ')}}` : json(v), line = ([a, v]) => `"${a}": ${esc(say(v))}`, more = r ? Object.entries(r.later) : [];
+  const html = `<h2>Status file <code>${dir(p || 'A')}/status/${k}.json</code></h2><pre>${r ? `{\n${[...Object.entries(r.today).map(line), ...more.map(q => `<i>${line(q)}</i>`)].map(t => '  ' + t).join(',\n')}\n}` : 'no file yet'}</pre>` +
+    `<div class="keys">${[['todo', '', 'no file yet'], ['run', '66%', 'running'], ['done', TICK, 'done'], ['old', TICK, 'out of date'], ['bad', 'failed', 'the file says why'], ['bad', 'stopped', 'silent for a minute']].map(([c, t, n]) => `<div><span class="cell ${c}" style="--part:.66;--k:1"><span>${t}</span></span>${n}</div>`).join('')}</div><p class="note">The board only draws these files, so a run on Quest looks the same. A running job touches its file every 5 s.${more.length ? ' Grey lines come later.' : ''}</p>`;
   if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html }
 }
 function drawTimes() {                         // three ways to run the same jobs, on one time scale
