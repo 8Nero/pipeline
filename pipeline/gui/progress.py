@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..run_script import LANES
-from ..status import SETTINGS, is_replaced, left_out, names_and_lengths, read, sort_results, status_file
+from ..status import SETTINGS, is_replaced, left_out, names_and_lengths, read, sort_results, status_file, where
 from ..utils import ADC, STEPS, files_in, probe_label, read_record
 
 # The headings in kilosort4.log. They are the same in all versions from 4.0.8 to 4.1.7
@@ -280,7 +280,7 @@ def time_left(jobs: list[tuple[str, str]], words: dict, config: dict, run: dict,
         seen        how far each running job is, from progress()"""
     left, running, over = {}, [], set()
     for step, name in jobs:
-        job, word, record = (step, name), words[step, name], read(status_file(step, name, config))
+        job, word, record = (step, name), words[step, name], read(status_file(step, name, where(name, config)))
         since = run.get('added' if word == 'done' else 'since')
         this_time = bool(since) and 'started' in record and datetime.fromisoformat(record['started']) >= datetime.fromisoformat(since)
         if any((need, name) in over for need in STEPS[step]) or word == 'failed' and this_time and run['state'] == 'running':

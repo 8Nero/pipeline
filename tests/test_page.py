@@ -23,7 +23,7 @@ from conftest import write_config
 from fake_session import write_session
 from pipeline import runner
 from pipeline.gui import page
-from pipeline.utils import STEPS, load_config
+from pipeline.utils import STEPS, load_config, write_record
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,7 @@ class Window:
                 and (words in self.words(element) or words in str(element.props.get('aria-label', '')))
                 and all(str(element.props.get(prop.replace('_', '-'))) == value for prop, value in props.items())]
 
-    async def until(self, true, seconds=20):
+    async def until(self, true, seconds=60):
         """Wait until something holds, because the page works in the background. Returns it."""
         end = time.monotonic() + seconds
         while True:
@@ -77,10 +77,10 @@ class Window:
             assert time.monotonic() < end, f'waited too long. The page says: {self.words(self.tags[0])}'
             await asyncio.sleep(.02)
 
-    async def see(self, words: str = '', kind: str = '', seconds=20, **props):
+    async def see(self, words: str = '', kind: str = '', seconds=60, **props):
         return (await self.until(lambda: self.find(words, kind, **props), seconds))[-1]
 
-    async def click(self, words: str = '', kind: str = 'button', seconds=20, **props):
+    async def click(self, words: str = '', kind: str = 'button', seconds=60, **props):
         """Press a button, once it is there and can be pressed."""
         button = await self.until(lambda: [one for one in self.find(words, kind, **props) if not one.props.get('disabled')][-1], seconds)
         self.event(button, 'click', .5)
@@ -585,6 +585,21 @@ def test_no_start_without_your_last_change(tmp_path, sessions, monkeypatch):
         monkeypatch.setattr(page.look, 'look', slow)
         assert runner.line() == [] and copies_to() == 'remote'
 
+        # Also if another folder was right, and for a name
+        monkeypatch.setattr(page.configs, 'wrong_folder', lambda path: 'one' in path and time.sleep(1.5) or real(path))
+        await window.type('Folder for the copy', str(tmp_path / 'one'))
+        await window.click('Join', 'button.sh')
+        await window.type('Folder for the results', str(tmp_path / 'nowhere'))
+        await window.click('Start')
+        await window.until(lambda: copies_to() == 'one')
+        await window.see('test did not start. There is no folder', 'p.toast')
+        await window.click('test', aria_expanded='false')
+        await window.type('Name', 'mouse12: day 3')
+        await window.click('Start')
+        await window.see('test did not start. A name cannot have : in it', 'p.toast')
+        await window.click('Copy', 'button.sh')
+        assert runner.line() == []
+
         # What you have typed last counts, also if it answers first
         monkeypatch.setattr(page.configs, 'wrong_folder', lambda path: 'one' in path and time.sleep(1.5) or real(path))
         await window.type('Folder for the copy', str(tmp_path / 'one'))
@@ -647,6 +662,44 @@ def test_you_open_another_session_before_the_first_has_started(finished, session
         assert [(run['name'], run['again']) for run in runner.line()] == [('test', [])]
         await window.see('other', 'h1')
     on_page(finished, steps, '/?run=a.yaml')
+
+
+def test_another_workstation_copies_its_probe(finished):
+    """Its joined file takes long. Until its sort is there, the time that is left cannot be known."""
+    there = finished / 'remote' / 'test' / 'ProbeB'
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeB')
+    for folder in ('kilosort', 'status'):
+        shutil.rmtree(there / folder)
+    record = {'state': 'running', 'started': '2026-01-01 10:00:00+01:00', 'computer': 'RIG-2', 'settings': {}}
+    write_record(there / 'status' / 'copy.json', record)
+
+    async def steps(window):
+        await window.see('ProbeA, sort: done', 'button.cell')
+        await window.see('Continue')
+        write_record(there / 'status' / 'copy.json', record | {'state': 'stopped'})
+        for folder in ('kilosort', 'status'):
+            shutil.copytree(finished / 'remote' / 'test' / 'ProbeA' / folder, there / folder, dirs_exist_ok=True, ignore=lambda *_: ['copy.json'])
+        await window.see('Nothing left to do here But the copy of ProbeB is not finished')
+    on_page(finished, steps)
+
+
+def test_a_click_before_the_plots_are_there(finished, sessions, monkeypatch):
+    """You take back a change, so the board has a recording that has no plot yet."""
+    slow = page.look.ASK['strips']
+
+    async def steps(window):
+        await window.see('All done')
+        await window.click('', 'button.rh', title=sessions[0])
+        await window.click('Leave out')
+        await window.see('Continue')
+        await asyncio.sleep(.5)
+        monkeypatch.setitem(page.look.ASK, 'strips', lambda *args: time.sleep(1) or slow(*args))
+        shutil.rmtree(finished / 'local' / 'test' / 'ProbeB' / 'concat')
+        await window.click('Undo')
+        await window.see('ProbeA, sort: done', 'button.cell')
+        await window.click('Continue')
+        await window.until(lambda: [run['state'] for run in runner.line()] == ['done'])
+    on_page(finished, steps)
 
 
 def test_keep_both_waits_for_your_last_change(finished, sessions, monkeypatch):

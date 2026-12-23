@@ -248,13 +248,19 @@ def glance(path: Path, line: list[dict]) -> Run:
     for file in sorted(config['local_output'].glob('*/status/*.json')):
         name, step = file.parts[-3], file.stem.partition('_')[0]
         if file == status_file(step, name, config) and name not in (config.get('probe_filter') or []):
-            run.jobs[step, name] = Job(read_record(file).get('state', ''))
+            record = read_record(file)
+            run.jobs[step, name] = Job(record.get('state', ''), record=record)
             run.probes += [name] * (name not in run.probes)
     run.probes.sort(key=lambda name: name == ADC)
     run.stands = run.place.get('state', '')
     jobs = [(step, name) for name in run.probes for step in STEPS if has_step(name, step) and (step != 'copy' or config.get('remote_output'))]
     if run.stands == 'failed' and jobs and all(job in run.jobs and run.jobs[job].state == 'done' for job in jobs):
-        run.stands = 'done'     # by now, or what has failed was left out
+        # These can be files of an earlier run, so look whether the job that has failed was done since then, or its probe left out
+        why, ended = run.place['why'], datetime.fromisoformat(run.place['since'])
+        failed = [(step, name) for step, name in jobs if why.startswith(f'{probe_label(name)} {step}: ')] or jobs
+        if all(datetime.fromisoformat(run.jobs[job].record['started']) >= ended for job in failed) \
+                or why.partition(' ')[0] in map(probe_label, config.get('probe_filter') or []):
+            run.stands = 'done'
     return run
 
 def finish(job: Job, step: str, probe: str, run: Run) -> Job:

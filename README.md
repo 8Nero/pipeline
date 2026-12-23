@@ -228,7 +228,7 @@ See the [tutorial notebook](tutorial.ipynb) for a detailed walkthrough.
 
 ## Tests
 
-The tests run the pipeline on small fake sessions in a minute or two. They need no GPU, because a stand-in takes the place of Kilosort4.
+The tests run the pipeline on small fake sessions in a few minutes. They need no GPU, because a stand-in takes the place of Kilosort4.
 
 ```bash
 uv run --with pytest pytest

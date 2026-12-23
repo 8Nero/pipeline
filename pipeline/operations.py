@@ -12,8 +12,8 @@ The ADC has no sort and no align. Each job also keeps a status file, see status.
 """
 from .probe import Probe, is_joined, plot_sync_drift, same_data, to_adc_time
 from .sort import FAILED, is_sorted, kilosort_fs
-from .status import is_replaced, left_out, operation, sort_results, status_file
-from .utils import ADC, copy_to_remote, format_unit, patiently, timed
+from .status import is_copy, is_replaced, left_out, operation, sort_results, status_file
+from .utils import ADC, copy_to_remote, format_unit, has_step, patiently, timed
 from .decimation import decimate, is_decimated
 
 import subprocess
@@ -176,10 +176,17 @@ def copy(name: str, config: dict) -> None:
     if not local_dir.is_dir():
         raise FileNotFoundError(f"Nothing to copy, there is no {local_dir}")
 
+    remote_dir, anew = config['remote_output'] / name, set()
+    for results_dir, adc_times in sort_results(name, config).items() if has_step(name, 'sort') else []:
+        spikes = results_dir / 'spike_times.npy'
+        if is_sorted(results_dir) and not is_copy(spikes, remote_dir / spikes.relative_to(local_dir)):
+            anew |= {results_dir, adc_times}        # nothing of another sort may stay there, also if it is newer, such as labels
+
     # In prompt mode, an answer of "all" or "skip-all" also counts for the probes that follow
     config['copy_mode'] = copy_to_remote(
         local_path=local_dir,
-        remote_path=config['remote_output'] / name,
+        remote_path=remote_dir,
         overwrite_mode=config['copy_mode'],
         skip=left_out(name, config),
+        anew=anew,
         )

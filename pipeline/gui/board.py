@@ -118,7 +118,9 @@ def go(page) -> list:
         shown.append(news(f'{bad.name} cannot be used', bad.missing))
     elif run.stands == 'done':
         rest = [probe for probe in run.probes if any(job.state != 'done' for (_, name), job in run.jobs.items() if name == probe)]
-        shown += [news('Nothing left to do here', f'The files of {names(rest)} are on the server') if rest else news('All done'),
+        half = [probe for probe in rest if ('copy', probe) in run.jobs and run.jobs['copy', probe].state not in ('done', 'out of date', '')]
+        where = f'But the copy of {names(half)} is not finished' if half else f'The files of {names(rest)} are on the server'
+        shown += [news('Nothing left to do here', where) if rest else news('All done'),
                   tag('button.btn', 'Open folder', key='folder', on_click=page.open_folder)]
     elif run.stands == 'empty' and (gone := [session.name for session in run.sessions if session.missing]):
         shown.append(news(f'{", ".join(gone) if len(gone) < len(run.sessions) else "The recordings"} cannot be found',
@@ -141,6 +143,8 @@ def names(probes: list[str]) -> str:
 def bad_recording(run):
     """A recording that is there but cannot be read. Not if the results were made from it, then it does not matter any more."""
     known = {name for job in run.jobs.values() for name, _ in job.record.get('recordings') or []}
+    if run.stands == 'done' and not known:      # from before there were status files
+        return None
     return next((one for one in run.sessions if one.missing not in ('', GONE) and PureWindowsPath(one.path).name not in known), None)
 
 def sessions(page):
@@ -290,7 +294,7 @@ def plot(page, probe: str, i: int) -> tuple[list, str, dict]:
     if probe == ADC:
         return time_axis(session), '', {}
     drawn = (page.know('strips', kind_of_plot(page.run, page.open['step'])) or {}).get('rows', {}).get(probe)
-    drawn = drawn[i] if drawn else None
+    drawn = drawn[i] if drawn and i < len(drawn) else None      # the plots of a new recording come a moment later
     if not drawn:
         return [], '', {}
     if 'picture' in drawn:

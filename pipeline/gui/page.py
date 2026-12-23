@@ -375,7 +375,6 @@ class Page:
         """Change the config. values: a function that gets the config as it is by then, and returns what is new in it.
         of: the config and its texts for undo and redo, if you may have opened another one meanwhile."""
         path, past, future = of or (self.path, self.past, self.future)
-        self.refused.pop(path, None)
 
         def go():
             try:
@@ -469,10 +468,13 @@ class Page:
 
     async def rename(self, name: str) -> None:
         name = name.lower().replace(' ', '_')        # as in load_config
-        if why := configs.wrong_name(name):
-            return self.say(why, wrong=True)
+        self.refused.pop(self.path, None)
+        why = configs.wrong_name(name)
         if name != self.run.name and any(job.state in ('done', 'out of date') for job in self.run.jobs.values()):
-            return self.say(f"The results are in a folder called {self.run.name}, so this session keeps its name", wrong=True)
+            why = f"The results are in a folder called {self.run.name}, so this session keeps its name"
+        if why:
+            self.refused[self.path] = time.monotonic(), why
+            return self.say(why, wrong=True)
         await self.change(lambda config: {'run_name': name})
 
     async def make(self, sessions: list[str]) -> None:
@@ -551,8 +553,8 @@ class Page:
             return None
         name = self.run.name
         self.starting.add(path)
-        self.paint()
         try:
+            self.paint()
             while any(config == path for config, _ in self.typed) or self.lock.locked() \
                     or self.path == path and self.seen is None and not self.trouble:
                 await asyncio.sleep(.1)

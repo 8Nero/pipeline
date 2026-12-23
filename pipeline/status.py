@@ -6,7 +6,6 @@ seconds, so one that has gone silent was broken off.
 Wherever the results themselves can show that they are complete and up to date, they decide and not this file. So runs
 from before there were status files are understood too. They count as done, with unknown settings.
 """
-import filecmp
 import os
 import platform
 import threading
@@ -96,46 +95,61 @@ def has_sort(name: str, config: dict) -> bool:
     """Whether there is a complete sort, at least of one shank."""
     return any(is_sorted(d) for d in sort_results(name, config))
 
-def is_only_there(name: str, config: dict) -> bool:
-    """Whether the server has a sort of a probe and this computer has none, or not of every shank. A sort that was broken off
-    here has already asked about the one on the server, unless that one came later."""
-    if not server_answers(config) or not has_sort(name, on_server(config)):
-        return False
-    word = state('sort', name, config)[0]
-    if word in ('running', 'stopped', 'failed'):
-        return bool(came_later(name, config))
-    return word in ('', 'removed') or not has_sort(name, config)
-
-def came_later(name: str, config: dict) -> dict:
-    """What is known about another sort on the server that was copied or labelled after the sort here began. Nothing if there is
-    none. A copy that was broken off does not count, because it can be from here."""
+def sorts_there(name: str, config: dict) -> dict[Path, Path]:
+    """The finished sorts of a probe on the server, one for the probe or for each shank. Each with its folder on this computer."""
     there = on_server(config)
-    mine, theirs, copied = (read(status_file(step, name, place)) for step, place in (('sort', config), ('sort', there), ('copy', there)))
-    if copied.get('state') != 'done' or mine.get('started') == theirs.get('started') or not has_sort(name, there):
-        return {}
-    if mine:
-        labels = [d / 'cluster_group.tsv' for d in sort_results(name, there)]
-        since = max([datetime.fromisoformat(copied['started']).timestamp(), *(file.stat().st_mtime for file in labels if file.exists())])
-        is_other = since - datetime.fromisoformat(mine['started']).timestamp() >= 1     # it is written in whole seconds
-    else:       # only the files can tell
-        is_other = not any(filecmp.cmpfiles(d, there['local_output'] / d.relative_to(config['local_output']), ['spike_times.npy'])[0]
-                           for d in sort_results(name, config))
-    return (theirs or copied) if is_other else {}
+    return {d: config['local_output'] / d.relative_to(there['local_output']) for d in sort_results(name, there) if is_sorted(d)}
+
+def is_only_there(name: str, config: dict) -> bool:
+    """Whether the server has a sort, or that of a shank, that this computer does not have. If a sort was broken off here,
+    those that it was allowed to replace do not count."""
+    only = server_answers(config) and any(not is_sorted(here) for here in sorts_there(name, config).values())
+    if only and state('sort', name, config)[0] in ('running', 'stopped', 'failed'):
+        return bool(other_sort(name, config))
+    return only
+
+def may_replace(name: str, config: dict) -> list[str | None]:
+    """The sorts that a new one replaces, here and on the server, by the time when they began: check_sorts has let it through.
+    None is a sort from before there were status files."""
+    file = status_file('sort', name, config)
+    before = read(file) or read(file.with_suffix('.old'))
+    found = [before.get('started')] if before or any((d / 'params.old').exists() for d in sort_results(name, config)) else []
+    if server_answers(config) and sorts_there(name, config):
+        found.append(read(status_file('sort', name, on_server(config))).get('started'))
+    return list(dict.fromkeys(found + before.get('replaces', [])))
+
+def other_sort(name: str, config: dict) -> str:
+    """Says so if the sort on the server is one that the sort here must not replace: another computer has made it meanwhile,
+    or the server was away when the sort here began."""
+    found = sorts_there(name, config)
+    mine, theirs = (read(status_file('sort', name, place)) for place in (config, on_server(config)))
+    if not found or theirs.get('started') in [mine.get('started'), *mine.get('replaces', [])] \
+            or any(is_copy(here / 'spike_times.npy', there / 'spike_times.npy') for there, here in found.items()):
+        return ''
+    return f"another sort of {probe_label(name)}" + (f", {started(theirs)}" if theirs else "")
+
+def is_copy(file: Path, copied: Path) -> bool:
+    """Whether a file was copied, going by its size and its time, which a copy keeps. Two sorts can have the very same spikes."""
+    try:
+        here, there = file.stat(), copied.stat()
+    except OSError:
+        return False
+    return here.st_size == there.st_size and abs(here.st_mtime - there.st_mtime) <= 2
 
 def check_copy(name: str, config: dict) -> None:
     """Stop before the copy puts files of this computer between those of another sort on the server."""
-    if not server_answers(config) or is_replaced('sort', name, config):
+    if not has_step(name, 'sort') or not server_answers(config) or is_replaced('sort', name, config):
         return
-    there, why = on_server(config), ''
-    if has_sort(name, config):
-        if other := came_later(name, config):
-            why = f"another sort of {probe_label(name)}, {started(other)}"
-    elif has_sort(name, there) and not read(status_file('sort', name, config)):     # or else a new one is on its way
-        if other := other_recordings('sort', name, there):
+    there, mine = on_server(config), read(status_file('sort', name, config))
+    kinds = [{**config, 'per_shank': per_shank} for per_shank in (False, True)]        # both go along
+    why = next(filter(None, (other_sort(name, kind) for kind in kinds if has_sort(name, kind))), '')
+    if not has_sort(name, config) and has_sort(name, there) \
+            and read(status_file('sort', name, there)).get('started') not in mine.get('replaces', []):
+        if other := other_recordings('sort', name, there):      # its joined file and sync map would be replaced
             why = f"a sort of {probe_label(name)} that was {other}"
     if why:
-        raise ValueError(f"The server has {why}. The copy would mix up the two. "
-                         f"To keep both, first move {config['remote_output'] / name} to another folder")
+        raise ValueError(f"The server has {why}. The copy would mix up the two. To keep both, first move "
+                         f"{config['remote_output'] / name} to another folder. To replace it, use --only copy and overwrite: True")
 
 def check_sorts(step: str, name: str, config: dict) -> None:
     """Stop before a sort of other recordings is replaced without a word from you."""
@@ -197,6 +211,8 @@ def recorded(step: str, name: str, config: dict):
     record = {'state': 'running', 'started': timestamp(), 'computer': platform.node(), 'pid': os.getpid()}
     if step != 'copy':
         record['recordings'] = names_and_lengths(name, config)
+    if step == 'sort':
+        record['replaces'] = may_replace(name, config)
     record['settings'] = {key: config.get(key) for key in SETTINGS.get(step, []) if name != ADC}
     record['versions'] = versions()
     t0, ended = time.perf_counter(), threading.Event()
@@ -320,8 +336,11 @@ def other_recordings(step: str, name: str, config: dict) -> str:
 
     if before in (None, now):
         return "made from other recordings"
-    if [session for session, _ in before] != [session for session, _ in now]:
-        return f"made from {', '.join(session for session, _ in before)}"
+    names, still = [session for session, _ in before], [session for session, _ in now]
+    if names == [Path(path).name for path in config['session_paths']] != still:
+        return f"made when {probe_label(name)} was still in {', '.join(session for session in names if session not in still)}"
+    if names != still:
+        return f"made from {', '.join(names)}"
     return f"made when {', '.join(session for session, length in before if [session, length] not in now)} had another length"
 
 def other_eeg(name: str, config: dict) -> str:

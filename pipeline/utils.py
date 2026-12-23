@@ -330,6 +330,7 @@ def copy_to_remote(
     overwrite_mode: str = 'prompt',  # 'prompt', 'all', 'skip-all', 'newer'
     retries: int = 3,
     skip: list[str] | tuple[str, ...] = (),
+    anew: set[Path] | frozenset = frozenset(),
 ) -> str:
     """Copy files to remote storage with progress, retries, and integrity checks.
     
@@ -343,6 +344,7 @@ def copy_to_remote(
             - 'newer': Only overwrite if local file is newer than remote
         retries: Number of retry attempts per file on network errors.
         skip: Files and folders in local_path to leave out.
+        anew: Files, and folders with files, that 'newer' also copies if they are older.
 
     Returns:
         The overwrite mode for the next call: an answer of 'all' or 'skip-all' counts from then on.
@@ -372,7 +374,7 @@ def copy_to_remote(
                 skipped += 1
                 continue
             elif overwrite_mode == 'newer':
-                if local_file.stat().st_mtime <= remote_file.stat().st_mtime:
+                if local_file.stat().st_mtime <= remote_file.stat().st_mtime and not {local_file, local_file.parent} & anew:
                     skipped += 1
                     continue
             elif overwrite_mode == 'prompt':
