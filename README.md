@@ -2,11 +2,17 @@
 
 Automated spike-sorting pipeline for Open Ephys sessions using [Kilosort4](https://github.com/MouseLand/Kilosort) and [SpikeInterface](https://github.com/SpikeInterface/spikeinterface).
 
-The pipeline runs the following stages in sequence:
+The pipeline runs these steps for each probe:
 
-```text
-load Open Ephys sessions → concatenate recordings → run Kilosort4 → decimate for EEG (optional) → synchronize time bases → copy outputs to remote storage (optional)
-```
+| Step | What it does | Needs |
+| --- | --- | --- |
+| `sync` | map the probe's clock to the ADC's clock | |
+| `join` | concatenate the recordings, and decimate them for EEG (optional) | |
+| `sort` | run Kilosort4 | `join` |
+| `align` | convert the spike times to ADC time | `sync`, `sort` |
+| `copy` | copy the outputs to remote storage (optional) | all of the above |
+
+`sync` comes first: it takes seconds, so a loose cable shows up before hours of sorting. If a step fails for one probe, everything that does not need it still runs, and a list at the end says what is missing. Run the same command again to do only the rest: finished joins and sorts are kept.
 
 ## Installation
 
@@ -49,6 +55,19 @@ uv tool upgrade pipeline
 # Run pipeline
 pipe /path/to/config.yaml
 pipe /path/to/config.yaml --debug
+
+# Run only some steps, or only some probes
+pipe /path/to/config.yaml --only sync
+pipe /path/to/config.yaml --only sort align --probes ProbeA
+```
+
+### On Several Workstations
+
+Give each workstation its own probes. They use the same `run_name` and the same `remote_output`, and one of them also does the ADC:
+
+```bash
+pipe /path/to/config.yaml --probes ProbeA ADC     # workstation 1
+pipe /path/to/config.yaml --probes ProbeB         # workstation 2
 ```
 
 ### Configuration
@@ -65,6 +84,7 @@ session_paths:                      # Open Ephys session directories containing 
 local_output: "/local/disk"         # Local output directory
 remote_output: "/remote/storage"    # Optional; local or mounted filesystem destination
 copy_mode: 'newer'                  # 'newer', 'prompt', 'all', 'skip-all'
+copy_joined: True                   # False: the concatenated recordings of the probes stay on this computer
 target_fs: 1250.0                   # Target EEG sampling frequency (Hz)
 verbose: True
 overwrite: False
@@ -109,7 +129,7 @@ The following tree shows the main outputs from a typical run; SpikeInterface and
     └── periods_timestamps.npy      # Global session start/end timestamps (s)
 ```
 
-With `per_shank: True`, Kilosort4 results are stored in `kilosort/shank_<id>/`, and interpolated spike times are written to `adc_spike_times_<id>.npy`.
+With `per_shank: True`, each shank is sorted on its own. Kilosort4 results are stored in `kilosort/shank_<id>/`, and interpolated spike times are written to `adc_spike_times_<id>.npy`. If one shank cannot be sorted, the others are kept. To go on without it, run `pipe /path/to/config.yaml --only align copy`.
 
 ## Running on Quest
 
@@ -118,3 +138,11 @@ To run the pipeline on Quest compute nodes using Slurm, see the [Quest guide](sl
 ## How the Pipeline Works
 
 See the [tutorial notebook](tutorial.ipynb) for a detailed walkthrough.
+
+## Tests
+
+The tests run the pipeline on a small fake session in about a minute. They need no GPU, because a stand-in takes the place of Kilosort4.
+
+```bash
+uv run --with pytest pytest
+```

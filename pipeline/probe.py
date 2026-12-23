@@ -1,3 +1,5 @@
+import gc
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -13,12 +15,25 @@ from scipy.signal import find_peaks
 
 from .utils import timed, probe_label, format_duration, log_rec, log_events, log_residuals, format_ttl
 
+@cache
+def get_streams(session_path: str) -> dict[str, str]:
+    """Names of the probes and the ADC in one OpenEphys session, each with the ID of its stream."""
+    streams = {}
+    for stream_name, stream_id in zip(*se.get_neo_streams('openephysbinary', session_path)):
+        logger.debug(f"Stream: {stream_name} (ID: {stream_id})")
+        if "SYNC" not in stream_name:
+            streams.setdefault(stream_name.split('.')[-1], stream_id)
+    return streams
+
+def is_joined(concat_dir: Path) -> bool:
+    """Whether a joined recording is complete. SpikeInterface writes binary.json after the last sample."""
+    return (concat_dir / 'traces_cached_seg0.raw').exists() and (concat_dir / 'binary.json').exists()
+
 class Probe:
     """Probe with multi-session recordings and synchronization events."""
     
-    def __init__(self, name: str, stream_id: str):
+    def __init__(self, name: str):
         self.name = name
-        self.stream_id = stream_id
 
         self.fs                 = None
         self.recordings         = []
@@ -35,8 +50,14 @@ class Probe:
             for session_path in session_paths:
                 logger.info('-' * 80)
                 logger.info(f"{Path(session_path).name}")
-                
-                rec = se.read_openephys(session_path, stream_id=self.stream_id)
+
+                # The same probe can have another ID in another session
+                stream_id = get_streams(session_path).get(self.name)
+                if stream_id is None:
+                    logger.warning(f"{probe_label(self.name)} is not in this session")
+                    continue
+
+                rec = se.read_openephys(session_path, stream_id=stream_id)
                 self.recordings.append(rec)
                 
                 log_rec(rec)
@@ -57,13 +78,22 @@ class Probe:
                     event_df = event_df[event_df['stream_name'] == self.name][['sample_number', 'timestamp', 'state']]
                     ttl = event_df['timestamp'].to_numpy()
 
-                    logger.debug(f"      event: {format_ttl(ttl)} ({format_duration(ttl[-1] - ttl[0])})")
+                    if len(ttl) > 0:
+                        logger.debug(f"      event: {format_ttl(ttl)} ({format_duration(ttl[-1] - ttl[0])})")
+                    else:
+                        logger.warning(f"No sync pulses in segment {i}")
                     self.events.append(event_df)
 
-
-
+            if not self.recordings:
+                raise ValueError(f"No recordings of {probe_label(self.name)}")
             self.fs = self.recordings[0].get_sampling_frequency()
             logger.success(f"Loaded {len(self.recordings)} recording(s)")
+
+    def check_pulses(self) -> None:
+        """Stop if a recording has no sync pulses, for example because a cable was loose."""
+        silent = [str(i) for i, event in enumerate(self.events) if event.empty]
+        if silent:
+            raise ValueError(f"No sync pulses from {probe_label(self.name)} in recording {', '.join(silent)}")
 
     @timed
     def build_global_references(self, mode: str = 'timestamp') -> np.ndarray:
@@ -101,7 +131,8 @@ class Probe:
                 mode : str = 'timestamp' # 'timestamp' or 'sample_number'
                 ) -> np.ndarray:
         """Align and synchronize events to a target probe."""
-        assert len(self.intervals[mode]) == len(target_probe.intervals[mode]), "Mismatch in number of recordings/events"
+        if len(self.events) != len(target_probe.events):
+            raise ValueError(f"{len(self.events)} recordings of {probe_label(self.name)}, but {len(target_probe.events)} of {probe_label(target_probe.name)}")
         with logger.contextualize(stage="sync", probe=probe_label(self.name)):
             logger.info(f"{probe_label(self.name)} → {probe_label(target_probe.name)} ({len(self.intervals[mode])} recordings)")
 
@@ -163,7 +194,7 @@ class Probe:
     ) -> si.BaseRecording:
         """Concatenate all recordings."""
         logger.info(f"Concatenating {len(self.recordings)} recordings → {output_dir}")
-        if (Path(output_dir) / 'traces_cached_seg0.raw').exists() and not overwrite:
+        if is_joined(Path(output_dir)) and not overwrite:
             logger.info(f"Already exists at {output_dir}, loading")
             rec = si.load(output_dir)
             logger.debug(str(rec))
@@ -172,13 +203,17 @@ class Probe:
 
         if len(self.recordings) == 0:
             raise ValueError("No sessions to concatenate.")
+        if Path(output_dir).exists():
+            if not overwrite:
+                logger.warning("The last time was not finished, starting again")
+            gc.collect()    # closes the old file if this process has read it. Windows cannot replace an open file
         
         rec = si.concatenate_recordings(self.recordings)
         log_rec(rec)
         logger.debug(str(rec))
         concat = rec.save(folder=output_dir,
                     verbose=verbose,
-                    overwrite=overwrite,
+                    overwrite=True,     # whatever is there now is unfinished, or not wanted any more
                     **job_kwargs)
         return concat
 

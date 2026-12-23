@@ -370,7 +370,6 @@ option{background:var(--card);color:var(--ink)}
 .lanes3>small{white-space:nowrap}
 .flag{position:relative;z-index:1;height:17px;margin-right:10px}
 .flag small{position:absolute;transform:translateX(-50%);white-space:nowrap;line-height:1}
-.flag[style] small::after{content:"";position:absolute;z-index:1;left:50%;top:14px;height:calc(var(--deep) + 6px);border-left:2px solid var(--ink)}
 .track{height:12px;border-radius:3px;background:var(--tile);position:relative;overflow:hidden;margin-right:10px}
 .track.tall{height:20px}
 .track i{position:absolute;top:0;bottom:0;background:var(--p);border-right:1.5px solid var(--card)}
@@ -622,31 +621,31 @@ const got = (s, p) => {                        // units, good units and drift. A
 };
 
 /* The run: every job starts as soon as what it reads is there and its part of the computer is free.
-   Finished jobs are skipped. `machines` is the number of computers, shared out by probe; `all` starts from nothing. */
-const plan = (s, machines = 1, all = false) => {
+   Finished jobs are skipped; `all` starts from nothing. */
+const plan = (s, all = false) => {
   const id = recipes(s), busy = {}, cell = {}, todo = []; let total = 0;
   const fit = (n, ready, m) => {               // the first gap that is long enough
     const list = busy[n] ||= []; let at = ready; for (const [a, b] of list) { if (at + m <= a) break; at = Math.max(at, b) }
     list.push([at, at + m]); list.sort((x, y) => x[0] - y[0]); return at;
   };
-  rows(s).forEach((p, i) => {
+  for (const p of rows(s)) {
     const J = Object.keys(JOB).filter(j => !JOB[j].auto && wants(s, j, p)), due = {}, has = j => s.kept[id(j, p)];
     for (const j of J) due[j] = all || !has(j) || s.redo.includes(id(j, p)) || !!(due.sort && JOB[j].needs.includes('sort'));
     due.join ||= !!has('join')?.gone && J.some(j => due[j] && needs(s, j, p).includes('join') && !(j === 'copy' && s.sent[address(s, id, 'join', p)]));       // a deleted joined file is made again only when a step reads it
     for (const j of J) {
       const r = has(j), c = cell[j + p] = { j, p, id: id(j, p) }; if (!due[j]) { Object.assign(c, { kept: true, gone: !!r.gone, from: 0, to: 0, at: r.at, m: r.took }); continue }
-      const b = all ? null : s.begun[c.id]; c.m = JOB[j].minutes(s, p, id, all ? null : due); c.had = b ? Math.min(b.m, c.m) : 0; if (b) c.at = b.at; todo.push([c, i, !!b]);
+      const b = all ? null : s.begun[c.id]; c.m = JOB[j].minutes(s, p, id, all ? null : due); c.had = b ? Math.min(b.m, c.m) : 0; if (b) c.at = b.at; todo.push([c, !!b]);
     }
-  });
-  for (const [c, i, b] of [...todo.filter(q => q[2]), ...todo.filter(q => !q[2])]) {                                  // what is running goes on, everything else is planned around it
-    const left = c.m - c.had, ready = b ? 0 : Math.max(0, ...needs(s, c.j, c.p).map(n => cell[n + c.p]?.to || 0)), lane = JOB[c.j].lane; c.from = lane ? fit(lane + i % machines, ready, left) : ready; c.to = c.from + left; c.at ??= s.clock + c.from; total = Math.max(total, c.to);
+  }
+  for (const [c, b] of [...todo.filter(q => q[1]), ...todo.filter(q => !q[1])]) {                                  // what is running goes on, everything else is planned around it
+    const left = c.m - c.had, ready = b ? 0 : Math.max(0, ...needs(s, c.j, c.p).map(n => cell[n + c.p]?.to || 0)), lane = JOB[c.j].lane; c.from = lane ? fit(lane, ready, left) : ready; c.to = c.from + left; c.at ??= s.clock + c.from; total = Math.max(total, c.to);
   }
   return { cell, total };
 };
-const today = s => {                           // the same jobs in the order run_script.py works now: one after the other, sync near the end
-  let at = 0, sync = 0; const cell = {}, id = recipes(s);
-  for (const j of ['join', 'sort', 'eeg', 'align', 'copy']) { if (j === 'align') sync = at; for (const p of rows(s)) if (wants(s, j, p)) { const m = JOB[j].minutes(s, p, id); cell[j + p] = { j, p, from: at, to: at += m, m } } }
-  return { cell, total: at, sync };
+const today = (s, probes) => {                 // the same jobs in the order run_script.py works now: join them all, then one probe after the other to the end
+  let at = 0; const cell = {}, id = recipes(s);
+  for (const part of [['join', 'eeg'], ['sort', 'align', 'copy']]) for (const p of probes) for (const j of part) if (wants(s, j, p)) { const m = JOB[j].minutes(s, p, id); cell[j + p] = { j, p, from: at, to: at += m, m } }
+  return { cell, total: at };
 };
 const jobState = (s, P, j, p) => {
   const c = P.cell[j + p]; if (!c) return null;
@@ -1043,7 +1042,7 @@ function paint() {
     done: say('Open in') + '<button class="btn" data-do="open viz">viz</button><button class="btn pri" data-do="open explorer">explorer</button>'
   }[is];
   const g = $('#go'); if (g.dataset.h !== go) { g.dataset.h = go; swap(g, go) }
-  $('#scrub').disabled = is === 'empty'; $('#scrub').value = is === 'empty' ? 0 : (1 - (P.total - s.t) / plan(s, 1, true).total) * 1000;
+  $('#scrub').disabled = is === 'empty'; $('#scrub').value = is === 'empty' ? 0 : (1 - (P.total - s.t) / plan(s, true).total) * 1000;
   $('#when').textContent = { empty: 'Empty', ready: 'Before', running: `${dur(s.t)} in`, done: 'Done', failed: 'Failed', partly: 'Not finished', waits: 'Waiting' }[is];
   const pl = $('#play'), pic = playing ? 'M3 2h4v12H3zM9 2h4v12H9z' : 'M3 1.5 14 8 3 14.5z'; if (pl.dataset.d !== pic) { pl.dataset.d = pic; pl.innerHTML = ico(pic) }
   const o = state.open.op, here = o && cellState(s, P, o.k, o.p), sig = o && [o.k, o.p, here.is, is, here.jobs.map(j => j.is + j.id), s.sort].join();
@@ -1121,18 +1120,18 @@ function drawRuns() {
 }
 
 /* ---------- operations view: how they link, not part of the app ---------- */
-const INFO = {                                 // reads, writes, settings in config.yaml (+ is new), runs on, code today and later, what goes wrong today, what to change
-  sync: [['sync pulses of every probe, all ADC inputs'], ['sync_map.npy', 'sync_drift.png', 'periods_samples.npy', '+events/'], ['+adc_inputs'], 'any computer, about a minute', ['synchronize_probes()', 'sync(session, probe)'],
-    'Runs after Sort, so a loose sync cable shows up hours later. One lost pulse shifts the rest of that recording by up to 1.2 s, and only the log says so.', 'Split it from Align and run it first. Compare every chirp with the ADC and skip the ones that differ. Count samples, not Open Ephys timestamps. Read each ADC input once and count its pulses for every threshold, so the number can follow the dashed line.'],
-  join: [['signals of every recording'], ['concat/', 'eeg.dat'], ['job_kwargs', 'target_fs'], 'disk', ['concatenate_probes()', 'join(session, probe)'],
-    'Ignores a recording added later and a new EEG rate. After a crash, the next run fails or keeps a half-empty EEG.', 'Trust the status file, not the existence of a file. Share the joined file between sorts. It is only a working copy, so it can go when nothing needs it.'],
-  sort: [['concat/'], ['kilosort/'], ['per_shank', '+kilosort_settings'], 'GPU', ['sort_probes_subprocess()', 'sort(session, probe)'],
-    'One failed probe stops all others. Sorting again writes over the old sort and over your work in phy.', 'Each probe on its own. Other settings get a new folder with its own name. Read the phase from kilosort4.log.'],
-  align: [['spike_times.npy', 'eeg.dat', 'sync_map.npy'], ['adc_spike_times.npy', '+eeg_times.npy'], [], 'any computer, seconds', ['synchronize_probes()', 'align(session, probe)'],
+const INFO = {                                 // reads, writes, settings in config.yaml (+ is new), runs on, function in operations.py, what goes wrong today, what to change
+  sync: [['sync pulses of every probe, all ADC inputs'], ['sync_map.npy', 'sync_drift.png', 'periods_samples.npy', '+events/'], ['+adc_inputs'], 'any computer, about a minute', 'sync(name, config)',
+    'One lost pulse shifts the rest of that recording by up to 1.2 s, and only the log says so.', 'Compare every chirp with the ADC and skip the ones that differ. Count samples, not Open Ephys timestamps. Read each ADC input once and count its pulses for every threshold, so the number can follow the dashed line.'],
+  join: [['signals of every recording'], ['concat/', 'eeg.dat'], ['job_kwargs', 'target_fs'], 'disk', 'join(name, config)',
+    'Ignores a recording added later and a new EEG rate.', 'Trust the status file, not the existence of a file. Share the joined file between sorts. It is only a working copy, so it can go when nothing needs it.'],
+  sort: [['concat/'], ['kilosort/'], ['per_shank', '+kilosort_settings'], 'GPU', 'sort(name, config)',
+    'Sorting again writes over the old sort and over your work in phy.', 'Other settings get a new folder with its own name. Read the phase from kilosort4.log.'],
+  align: [['spike_times.npy', 'eeg.dat', 'sync_map.npy'], ['adc_spike_times.npy', '+eeg_times.npy'], [], 'any computer, seconds', 'align(name, config)',
     'Divides spike samples by 30 kHz, which is only right for probes on the main clock’s headstage. The EEG gets no ADC time.', 'Look each sample up in the sync map. Do the same for the EEG.'],
-  copy: [['every file'], ['lab storage'], ['remote_output'], 'network', ['copy_to_remote()', 'copy(session, probe)'],
-    'Waits for every probe. copy_mode “prompt” waits for the keyboard.', 'Copy each probe as soon as it is measured and aligned, and only what is new.'],
-  measure: [['concat/', 'kilosort/'], ['+analyzer/', '+units.csv'], ['+measure_*'], 'CPU', ['', 'measure(session, probe)'], 'Not written yet.',
+  copy: [['every file'], ['lab storage'], ['remote_output', 'copy_joined'], 'network', 'copy(name, config)',
+    'The GPU waits while it copies. copy_mode “prompt” waits for the keyboard.', 'Copy while the next probe is sorted, and only what is new.'],
+  measure: [['concat/', 'kilosort/'], ['+analyzer/', '+units.csv'], ['+measure_*'], 'CPU', '', 'Not written yet.',
     'Filter first, because concat/ is raw. Take each unit’s channels from Kilosort, which saves one full read. Note when phy last saved, so merged units are measured again.', `rec = load('concat/')
 rec = highpass_filter(rec)
 rec = common_reference(rec)
@@ -1195,20 +1194,20 @@ function paintRecord() {
   if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html }
 }
 function drawTimes() {                         // three ways to run the same jobs, on one time scale
-  const s = S(), { k } = state.ops, n = live(s).length, a = today(s), b = plan(s, 1, true), c = plan(s, n, true), T = Math.max(a.total, b.total), first = live(s)[0], at = m => (m / T * 100).toFixed(2) + '%', all = !OP[k].jobs || k === 'align', lanes = [['GPU', 'gpu'], ['disk', 'disk'], ...(s.set.measure.on ? [['CPU', 'cpu']] : []), ...(s.set.copy.on ? [['network', 'net']] : [])];
+  const s = S(), { k } = state.ops, a = today(s, rows(s)), b = plan(s, true), own = live(s).map((p, i) => [p, today(s, i ? [p] : [p, 'ADC'])]), T = Math.max(a.total, b.total), first = live(s)[0], at = m => (m / T * 100).toFixed(2) + '%', all = !OP[k].jobs || k === 'align', lanes = [['GPU', 'gpu'], ['disk', 'disk'], ...(s.set.measure.on ? [['CPU', 'cpu']] : []), ...(s.set.copy.on ? [['network', 'net']] : [])];
   const row = (label, html) => `<small>${label}</small>${html}`, bar = (P, test, more = '') => `<div class="track ${more}">${Object.values(P.cell).filter(q => q.j !== 'align' && test(q)).map(q => `<i class="${all || OP[k].jobs.includes(q.j) ? '' : 'dim'}" style="--p:var(--${q.p});left:${at(q.from)};width:${at(q.m)}" data-tip="${full(q.p)}, ${q.j === 'eeg' ? 'decimate' : (MEASURE[q.j]?.name || q.j).toLowerCase()}, ${took(q.m)}"></i>`).join('')}</div>`;
-  const flag = (m, deep) => row('', `<div class="flag" style="--deep:${deep}px"><small style="left:${at(m)}">sync</small></div>`), on = lane => bar(b, q => JOB[q.j].lane === lane), hours = Array.from({ length: Math.floor(T / 60 / (T > 400 ? 3 : 1)) + 1 }, (_, i) => i * (T > 400 ? 3 : 1));
+  const ready = P => `${full(first)} ready after ${about(Math.max(...Object.values(P.cell).filter(q => q.p === first).map(q => q.to)))}.`, on = lane => bar(b, q => JOB[q.j].lane === lane), hours = Array.from({ length: Math.floor(T / 60 / (T > 400 ? 3 : 1)) + 1 }, (_, i) => i * (T > 400 ? 3 : 1));
   $('#times').innerHTML = `<h2>Order of a run</h2>
-    <p><b>Today, ${about(a.total)}.</b> Sync is checked after ${about(a.sync)}.</p><div class="lanes3">${flag(a.sync, 20) + row('', bar(a, () => true, 'tall'))}</div>
-    <p><b>Each probe on its own${s.set.measure.on ? ', with Measure' : ''}, ${about(b.total)}.</b> ${full(first)} ready after ${about(Math.max(...Object.values(b.cell).filter(q => q.p === first).map(q => q.to)))}.</p><div class="lanes3">${flag(0, lanes.length * 22 - 6) + lanes.map(([t, n]) => row(t, on(n))).join('')}</div>
-    ${n > 1 ? `<p><b>One GPU per probe, ${about(c.total)}.</b> On Quest: one job per probe.</p><div class="lanes3">${live(s).map(p => row(full(p), bar(c, q => q.p === p))).join('')}</div>` : ''}
+    <p><b>Today, ${about(a.total)}.</b> One job after the other. ${ready(a)}</p><div class="lanes3">${row('', bar(a, () => true, 'tall'))}</div>
+    ${own.length > 1 ? `<p><b>Today, one workstation per probe, ${about(Math.max(...own.map(([, P]) => P.total)))}.</b> <code>pipe config.yaml --probes ${full(first)} ADC</code></p><div class="lanes3">${own.map(([p, P]) => row(full(p), bar(P, () => true))).join('')}</div>` : ''}
+    <p><b>Later, jobs side by side${s.set.measure.on ? ', with Measure' : ''}, ${about(b.total)}.</b> ${ready(b)}</p><div class="lanes3">${lanes.map(([t, n]) => row(t, on(n))).join('')}</div>
     <div class="lanes3">${row('', `<div class="flag">${hours.map(h => `<small style="left:${at(h * 60)}">${h ? h + ' h' : '0'}</small>`).join('')}</div>`)}</div>`;
 }
 function drawOps() {
   const el = $('#ops'), s = S(); el.hidden = !state.ops; if (!state.ops) return el.replaceChildren();
   if (!$('#flow')) el.innerHTML = '<div id="flow"></div><div id="facts"></div><div id="record"></div><div id="times"></div>';
   const [reads, writes, set, on, code, now, next, core] = INFO[state.ops.k], c = a => a.map(x => /[/_.(]/.test(x) ? `<span><code>${x.replace('+', '')}</code>${x[0] === '+' ? ' <small>new</small>' : ''}</span>` : x).join(' ');
-  drawFlow(); $('#facts').innerHTML = `<h2>${OP[state.ops.k].name}</h2><dl>${[['Reads', c(reads)], ['Writes', c(writes)], ['Settings', c(set)], ['Runs on', on], ['Today', (code[0] ? `<code>${code[0]}</code><br>` : '') + now], ['Change', `<code>${code[1]}</code><br>${next}`]].filter(r => r[1]).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>${core ? `<pre>${esc(core)}</pre>` : ''}`;
+  drawFlow(); $('#facts').innerHTML = `<h2>${OP[state.ops.k].name}</h2><dl>${[['Reads', c(reads)], ['Writes', c(writes)], ['Settings', c(set)], ['Runs on', on], ['Code', code && `<code>${code}</code>`], ['Today', now], ['Change', next]].filter(r => r[1]).map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join('')}</dl>${core ? `<pre>${esc(core)}</pre>` : ''}`;
   delete $('#record').dataset.h; paintRecord(); live(s).length && used(s).length ? drawTimes() : $('#times').replaceChildren();
 }
 function draw() { S().was ||= json(shelf(S())); drawTitle(); drawBack(); drawBoard(); paint.sig = paint.seen = null; drawProbe(); drawRec(); drawOp(); drawOps(); mark(); paint() }
@@ -1343,7 +1342,7 @@ addEventListener('click', e => { const b = e.target.closest('[data-do]'); if (!e
 addEventListener('input', e => {                // names follow every letter. Values wait for Enter or until you leave the field, so a half-typed number never counts
   const d = e.target.dataset, s = S(), v = e.target.value;
   if (e.target.id === 'scrub') { const was = status(s, plan(s)), first = state.ses[state.line[0]]; if (first && first !== s) settle(first); playing = false; pulled ??= json(keep(s)); Object.assign(s, JSON.parse(pulled));      // ahead goes on from here, before the start begins from nothing
-    s.t = plan(s).total - (1 - v / 1000) * plan(s, 1, true).total; if (s.t < 0) { reset(s); s.t = v / 1000 * plan(s).total } const P = plan(s); if (s.t >= P.total) { s.t = P.total; settle(s) } s.fail = null; state.line = s.t > 0 ? [state.cur] : []; s.was = json(shelf(s)); was !== status(s, plan(s)) ? draw() : paint(); return
+    s.t = plan(s).total - (1 - v / 1000) * plan(s, true).total; if (s.t < 0) { reset(s); s.t = v / 1000 * plan(s).total } const P = plan(s); if (s.t >= P.total) { s.t = P.total; settle(s) } s.fail = null; state.line = s.t > 0 ? [state.cur] : []; s.was = json(shelf(s)); was !== status(s, plan(s)) ? draw() : paint(); return
   }
   if ('called' in d) { s.name = v.trim() || 'Untitled'; drawTitle(); drawOp(); return }
   if ('project' in d) { state.project = v.trim().replace(/\/+$/, ''); return }

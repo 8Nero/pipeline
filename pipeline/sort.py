@@ -5,6 +5,12 @@
 import argparse
 import os
 import sys
+from pathlib import Path
+
+
+def is_sorted(results_dir: Path) -> bool:
+    """Whether a sort is complete. Kilosort writes params.py after all the other results."""
+    return (results_dir / 'spike_times.npy').exists() and (results_dir / 'params.py').exists()
 
 
 def main():
@@ -27,20 +33,12 @@ def main():
     import matplotlib
     matplotlib.use('Agg')
 
-    from pathlib import Path
-
     import numpy as np
     import spikeinterface as si
     from loguru import logger
 
     from .probe import probe_to_kilosort
     from .utils import log_rec
-
-    try:
-        from kilosort import run_kilosort
-    except ImportError:
-        print("ERROR: kilosort is not installed. Install with: uv sync", file=sys.stderr)
-        sys.exit(1)
 
     # Logging setup
     logger.remove()
@@ -53,13 +51,14 @@ def main():
     sink = args.log_file if args.log_file else sys.stderr
     logger.add(sink, format=fmt, level="DEBUG", colorize=(args.log_file is None))
 
+    try:
+        from kilosort import run_kilosort
+    except ImportError:
+        logger.error("kilosort is not installed. Install with: uv sync")
+        sys.exit(1)
+
     probe_path = Path(args.probe_path)
     results_dir = probe_path.parent / 'kilosort'
-    results_dir.mkdir(parents=True, exist_ok=True)
-
-    if (results_dir / 'spike_times.npy').exists() and not args.overwrite:
-        logger.info(f"Results already exist, skipping: {results_dir}")
-        sys.exit(0)
 
     rec = si.load(probe_path)
     logger.info(f"Loaded concatenated recording: {probe_path}")
@@ -72,11 +71,17 @@ def main():
     ks_probe = probe_to_kilosort(rec.get_probe())
     filename = probe_path / 'traces_cached_seg0.raw'
 
-    logger.info(f"Saving Kilosort results to: {results_dir}")
+    # None is the whole probe. A shank that fails does not stop the others
+    shanks = [int(k) for k in np.unique(ks_probe['kcoords'])] if args.per_shank else [None]
+    failed = []
+    for shank in shanks:
+        shank_dir = results_dir if shank is None else results_dir / f'shank_{shank}'
+        if is_sorted(shank_dir) and not args.overwrite:
+            logger.info(f"Results already exist, skipping: {shank_dir}")
+            continue
 
-    if args.per_shank:
-        for shank_id in np.unique(ks_probe['kcoords']):
-            logger.info(f"Sorting shank {int(shank_id)}")
+        logger.info(f"Saving Kilosort results to: {shank_dir}")
+        try:
             run_kilosort(
                 settings=settings,
                 probe=ks_probe,
@@ -84,18 +89,15 @@ def main():
                 results_dir=results_dir,
                 device='cuda',
                 verbose_console=args.verbose,
-                shank_idx=int(shank_id),
+                shank_idx=shank,
             )
-    else:
-        run_kilosort(
-            settings=settings,
-            probe=ks_probe,
-            filename=filename,
-            results_dir=results_dir,
-            device='cuda',
-            verbose_console=args.verbose,
-        )
+        except Exception:
+            logger.exception(f"Sorting failed: {shank_dir}")
+            failed.append(str(shank_dir))
 
+    if failed:
+        logger.error(f"Failed: {', '.join(failed)}")
+        sys.exit(1)
     logger.info("Sorting complete")
 
 

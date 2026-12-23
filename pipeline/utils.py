@@ -12,6 +12,8 @@ from loguru import logger
 
 import spikeinterface as si
 
+ADC = 'OneBox-ADC'
+
 
 def format_duration(seconds: float) -> str:
     """Convert seconds to human-readable format."""
@@ -62,12 +64,7 @@ def format_ttl(ttl: np.ndarray, mode: str = 'timestamp') -> str:
 
 def probe_label(name: str) -> str:
     """Shorten probe name for log display."""
-    return 'ADC' if name == 'OneBox-ADC' else name
-
-def load_config(config_path: str) -> dict:
-    with open(config_path, 'r') as f:
-        config = yaml.safe_load(f)
-    return config
+    return 'ADC' if name == ADC else name
 
 def timed(fn):
     @wraps(fn)
@@ -80,6 +77,16 @@ def timed(fn):
             log = log.bind(probe=probe_label(args[0].name))
         log.success(f"{fn.__name__} completed in {format_duration(elapsed)}")
         return result
+    return wrapper
+
+def operation(fn):
+    """Decorator for a function that does one operation on one probe: logs under both names and says how long it took."""
+    @wraps(fn)
+    def wrapper(name: str, config: dict) -> None:
+        with logger.contextualize(stage=fn.__name__, probe=probe_label(name)):
+            t0 = time.perf_counter()
+            fn(name, config)
+            logger.success(f"Done in {format_duration(time.perf_counter() - t0)}")
     return wrapper
 
 def log_rec(rec: si.BaseRecording):
@@ -112,24 +119,31 @@ def log_residuals(residuals: np.ndarray):
         logger.warning(f"large residual: {format_duration(np.max(abs_res))}")
 
 def log_header():
+    """Log the computer and the versions. Does not import Kilosort for that, because it takes seconds."""
     import platform
-    from spikeinterface import __version__ as si_version
-    try:
-        from torch import __version__ as torch_version
-        from torch import cuda
-    except ImportError:
-        torch_version = "not installed"
-        cuda = None
-    try:
-        from kilosort import __version__ as kilosort_version
-    except ImportError:
-        kilosort_version = "not installed"
+    from importlib.metadata import PackageNotFoundError, version
+
+    def version_of(package):
+        try:
+            return version(package)
+        except PackageNotFoundError:
+            return "not installed"
 
     with logger.contextualize(stage="env"):
+        logger.debug(f"Computer:        {platform.node()}")
         logger.debug(f"Python:          {platform.python_version()}")
-        logger.debug(f"SpikeInterface:  {si_version}")
-        logger.debug(f"Kilosort4:       {kilosort_version}")
-        logger.debug(f"PyTorch:         {torch_version}")
+        logger.debug(f"SpikeInterface:  {version_of('spikeinterface')}")
+        logger.debug(f"Kilosort4:       {version_of('kilosort')}")
+        logger.debug(f"PyTorch:         {version_of('torch')}")
+
+def check_gpu():
+    """Log the GPU, or warn before a sort that there is none."""
+    try:
+        from torch import cuda
+    except ImportError:
+        cuda = None
+
+    with logger.contextualize(stage="env"):
         if cuda and cuda.is_available():
             logger.debug(f"GPU:             {cuda.get_device_name(0)}")
         else:
@@ -160,31 +174,33 @@ def setup_logger(debug: bool = True, log_path=None):
             format="{time:YYYY-MM-DD HH:mm:ss} | {level:<8} | {extra[stage]:<8} | {extra[probe]:<10} | {message}",
         )
 
-def setup_pipeline(config_path: str, debug: bool = False) -> dict:
-    with open(config_path, 'r') as f:
+def load_config(config_path: str) -> dict:
+    """Read the config and work out its paths. Creates nothing, so it can also be used just to look."""
+    with open(config_path, 'rb') as f:
         config = yaml.safe_load(f)
-    
+
+    config['run_name'] = config['run_name'].strip().lower().replace(' ', '_')
+    config['local_output'] = Path(config['local_output']).resolve() / config['run_name']
+    if config.get('remote_output') is not None:
+        config['remote_output'] = Path(config['remote_output']).resolve() / config['run_name']
+    return config
+
+
+def setup_pipeline(config_path: str, debug: bool = False) -> dict:
+    """Read the config, check that the sessions are there, create the output folder and start the log."""
+    config = load_config(config_path)
+
     # Validate session paths
     session_paths = config.get('session_paths', [])
     missing = [p for p in session_paths if not Path(p).exists()]
     if missing:
         raise FileNotFoundError(f"Sessions not found:\n" + "\n".join(f"  - {p}" for p in missing))
     
-    # Resolve output paths
-    run_name = config['run_name'].strip().lower().replace(' ', '_')
-    local = Path(config['local_output']).resolve() / run_name
-    local.mkdir(parents=True, exist_ok=True)
-    
-    config['run_name'] = run_name
-    config['local_output'] = local
-    if config.get('remote_output') is not None:
-        config['remote_output'] = Path(config['remote_output']).resolve() / run_name
-    
     # Logger
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M')
-    log_dir = local / 'logs'
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    log_dir = config['local_output'] / 'logs'
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / f'{run_name}_{timestamp}.log'
+    log_path = log_dir / f"{config['run_name']}_{timestamp}.log"
     setup_logger(debug=debug, log_path=log_path)
 
     logger.info('=' * 80)
@@ -239,7 +255,8 @@ def copy_to_remote(
     remote_path: Path,
     overwrite_mode: str = 'prompt',  # 'prompt', 'all', 'skip-all', 'newer'
     retries: int = 3,
-) -> None:
+    skip: list[str] | tuple[str, ...] = (),
+) -> str:
     """Copy files to remote storage with progress, retries, and integrity checks.
     
     Args:
@@ -251,6 +268,10 @@ def copy_to_remote(
             - 'skip-all': Skip all existing files
             - 'newer': Only overwrite if local file is newer than remote
         retries: Number of retry attempts per file on network errors.
+        skip: Names of files and folders directly in local_path to leave out.
+
+    Returns:
+        The overwrite mode for the next call: an answer of 'all' or 'skip-all' counts from then on.
     """
     log = logger.bind(stage="copy")
     log.info(f"{local_path} → {remote_path}")
@@ -258,7 +279,7 @@ def copy_to_remote(
     remote_path.mkdir(parents=True, exist_ok=True)
 
     # Collect files and total size for progress reporting
-    files = [f for f in local_path.rglob('*') if f.is_file()]
+    files = [f for f in local_path.rglob('*') if f.is_file() and f.relative_to(local_path).parts[0] not in skip]
     total_size = sum(f.stat().st_size for f in files)
     log.info(f"Found {len(files)} files ({format_size(total_size)})")
 
@@ -281,7 +302,7 @@ def copy_to_remote(
                     skipped += 1
                     continue
             elif overwrite_mode == 'prompt':
-                response = input(f"Overwrite '{relative}'? (y/n/all/skip-all): ").strip().lower()
+                response = input(f"Overwrite '{local_path.name / relative}'? (y/n/all/skip-all): ").strip().lower()
                 if response == 'all':
                     overwrite_mode = 'all'
                 elif response == 'skip-all':
@@ -314,3 +335,4 @@ def copy_to_remote(
         for rel, exc in failed:
             log.error(f"  {rel}: {exc}")
         raise IOError(f"{len(failed)} file(s) failed to copy")
+    return overwrite_mode

@@ -8,6 +8,7 @@ session_paths:                      # OpenEphys session folders containing the R
 local_output: "/local/disk"         # Local output directory
 remote_output: "/remote/storage"    # Optional; Remote storage path to copy
 copy_mode: 'newer'                  # 'newer', 'prompt', 'all', 'skip-all'
+copy_joined: True                   # False: the joined recordings of the probes stay on this computer
 target_fs: 1250.0                   # EEG downsampling (Hz)
 verbose: True
 overwrite: False
