@@ -1,4 +1,5 @@
 import json
+import os
 import platform
 import sys
 import yaml
@@ -310,8 +311,13 @@ def write_record(file: Path, record: dict) -> None:
 
 
 def files_in(folder: Path, skip: list[str] | tuple[str, ...] = ()) -> list[Path]:
-    """All files in a folder. skip: files and folders in it to leave out, such as 'concat' or 'status/copy.json'."""
-    return [f for f in folder.rglob('*') if f.is_file() and not any(f.is_relative_to(folder / s) for s in skip)]
+    """All files in a folder. skip: files and folders in it to leave out, such as 'concat' or 'status/copy.json'. Does not look
+    into these folders, there can be thousands of files."""
+    found, left_out = [], {folder / path for path in skip}
+    for here, folders, files in os.walk(folder):
+        folders[:] = [name for name in folders if Path(here, name) not in left_out]
+        found += [Path(here, name) for name in files if Path(here, name) not in left_out]
+    return found
 
 
 def copy_to_remote(

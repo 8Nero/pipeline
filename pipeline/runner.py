@@ -98,18 +98,19 @@ def line() -> list[dict]:
         runs.append(run)
     return runs[::-1]
 
-def add(config_path: str, only: list[str] | None = None, probes: list[str] | None = None) -> int:
-    """Put a run at the end of the line. Stops if something cannot work, because later nobody is there to see it."""
+def add(config_path: str, only: list[str] | None = None, probes: list[str] | None = None, again: list | None = None) -> int:
+    """Put a run at the end of the line. Stops if something cannot work, because later nobody is there to see it.
+    again: jobs that make their results again, each as [step, probe]."""
     from .run_script import choose      # takes seconds to import, so it is not at the top
 
-    config = load_config(config_path)
+    config = with_again(load_config(config_path), again)
     check_sessions(config)
     jobs = choose(config, only, probes)
     if config.get('copy_mode') == 'prompt' and any(step == 'copy' for step, name in jobs):
         raise ValueError("Nobody is there to answer copy_mode: 'prompt'. Use 'newer', 'all' or 'skip-all'")
 
     text = Path(config_path).read_bytes()
-    run = {'name': config['run_name'], 'only': only, 'probes': probes, 'folder': os.getcwd(),
+    run = {'name': config['run_name'], 'only': only, 'probes': probes, 'again': again, 'folder': os.getcwd(),
            'output': [str(config[place]) for place in ('local_output', 'remote_output') if config.get(place) is not None]}
     same = [old for old in line() if run.items() <= old.items() and file(old['number'], 'yaml').read_bytes() == text]
     for old in same:
@@ -120,6 +121,10 @@ def add(config_path: str, only: list[str] | None = None, probes: list[str] | Non
     for old in same:
         remove(old['number'])
     return number
+
+def with_again(config: dict, again: list | None) -> dict:
+    """The config of a run, with the jobs that it does again. They count more than overwrite: False in the file."""
+    return {**config, 'overwrite': config['overwrite'] or again} if again else config
 
 def start(number: int) -> int:
     """Put a run at the end of the line again. It goes on where it was."""
@@ -234,7 +239,8 @@ def work(number: int) -> None:
 
     try:
         from .run_script import carry_out, choose
-        config = setup_pipeline(file(number, 'yaml'))
+        config = with_again(setup_pipeline(file(number, 'yaml')), run.get('again'))
+        config['job_kwargs'] = {**config.get('job_kwargs', {}), 'progress_bar': True}      # the page reads the bars in the log
         failed = carry_out(choose(config, run['only'], run['probes']), config, side_by_side=True, since=run['added'])
         reasons = [f'{probe_label(name)} {step}: {why}' for (step, name), why in failed.items()]
     except Exception as exc:

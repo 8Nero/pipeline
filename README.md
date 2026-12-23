@@ -41,13 +41,27 @@ Use `uv tool` to install the pipeline as a globally available command:
 uv tool install "pipeline@git+https://github.com/8Nero/pipeline.git"
 ```
 
-To update to the latest version, while nothing runs or waits:
+To update to the latest version, while nothing runs or waits and the page is closed:
 
 ```bash
 uv tool upgrade pipeline
 ```
 
 ## Usage
+
+### In the Browser
+
+```bash
+gui /path/to/configs    # the folder with your config files
+gui                     # this folder, or the last one you used
+```
+
+The page shows a run on one board: the recordings from left to right, a row for each probe and a column for each step. Click anything to open it. A step has its settings, its result and its log.
+
+- **A new session:** the page lists the recordings that are in no config yet. Pick them, and it writes the config.
+- **Changes** go into the config file at once, and you can undo them. Your comments in the file stay.
+- **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.
+- Only the computer itself can open the page. For a workstation, use remote desktop.
 
 ### In the Terminal
 

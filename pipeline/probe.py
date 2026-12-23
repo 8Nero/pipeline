@@ -1,6 +1,9 @@
 import gc
+import json
+import re
 from functools import cache
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -9,12 +12,48 @@ import spikeinterface.extractors as se
 
 from loguru import logger
 
+from probeinterface import read_openephys
 from probeinterface.plotting import plot_probe
 from open_ephys.analysis.session import Session
 from scipy.interpolate import make_interp_spline
 from scipy.signal import find_peaks
 
 from .utils import timed, patiently, probe_label, format_duration, log_rec, log_events, log_residuals, format_ttl
+
+class Stream(NamedTuple):
+    """One recording of a probe, or of the ADC, as Open Ephys wrote it down."""
+    folder: Path            # with its samples
+    samples: int
+    fs: float
+    channels: list[dict]    # without the SYNC channel, which would be the last one
+    in_file: int            # how many channels the file has, with the SYNC channel
+
+    @property
+    def recording(self) -> Path:
+        return self.folder.parents[1]
+
+@cache
+def streams_in(session_path: str) -> dict[str, list[Stream]]:
+    """The probes and the ADC in one OpenEphys session, each with its recordings. Quick, also if the session is on a server:
+    it only reads structure.oebin and the size of the files, and leaves nothing open."""
+    numbers = lambda file: [[int(n) for n in re.findall(r'\d+', part)] for part in file.parts[-4:-1]]
+    streams = {}
+    for file in sorted(Path(session_path).glob('Record Node*/experiment*/recording*/structure.oebin'), key=numbers):
+        try:
+            found = json.loads(file.read_text(encoding='utf-8'))['continuous']
+        except ValueError:
+            raise ValueError(f"{file} cannot be read. Maybe the session is still being uploaded") from None
+        for about in found:
+            folder = file.parent / 'continuous' / about['folder_name'].strip('/')
+            channels = [channel for channel in about['channels'] if 'SYNC' not in channel['channel_name']]
+            stream = Stream(folder, (folder / 'continuous.dat').stat().st_size // 2 // len(about['channels']),
+                            float(about['sample_rate']), channels, len(about['channels']))
+            mine = streams.setdefault(folder.name.split('.')[-1], [])
+            if not mine or mine[0].folder.parents[3] == folder.parents[3]:     # not the same again from another Record Node
+                mine.append(stream)
+    if not streams:
+        raise ValueError(f"There is no recording of Open Ephys in {session_path}")
+    return dict(sorted(streams.items(), key=lambda item: item[1][0].folder.name))
 
 @cache
 def get_streams(session_path: str) -> dict[str, str]:
@@ -30,19 +69,21 @@ def list_probes(config: dict) -> list[str]:
     """Names of the probes and the ADC in the sessions, without those in probe_filter."""
     names = []
     for session_path in config['session_paths']:
-        for name in get_streams(session_path):
+        for name in streams_in(session_path):
             if name not in names and name not in (config.get('probe_filter') or []):
                 names.append(name)
     return names
 
 def can_read(config: dict) -> bool:
-    """Whether all sessions can be reached from here."""
-    return all(Path(path).exists() for path in config['session_paths'])
+    """Whether all sessions can be reached from here, and are complete."""
+    try:
+        return all(streams_in(path) for path in config['session_paths'])
+    except (OSError, ValueError):
+        return False
 
-def read_recordings(name: str, config: dict) -> list[tuple[str, si.BaseRecording]]:
-    """All recordings of a probe, or of the ADC, each with the name of its session."""
-    recordings = [(Path(path).name, read_recording(path, name)) for path in config['session_paths']]
-    return [(session, rec) for session, rec in recordings if rec is not None]
+def streams_of(name: str, config: dict) -> dict[str, list[Stream]]:
+    """What there is of a probe, or of the ADC, in each session."""
+    return {path: found[name] for path in config['session_paths'] if name in (found := streams_in(path))}
 
 @cache
 def read_recording(session_path: str, name: str) -> si.BaseRecording | None:
@@ -55,21 +96,27 @@ def is_joined(concat_dir: Path) -> bool:
     writes si_folder.json, and read_binary_folder does not need that one."""
     return (concat_dir / 'traces_cached_seg0.raw').exists() and (concat_dir / 'binary.json').exists()
 
-def same_data(concat_dir: Path, recordings: list[si.BaseRecording]) -> bool:
-    """Whether a joined recording holds these recordings in this order. Compares the lengths and the first 10 ms of each."""
+def same_data(concat_dir: Path, name: str, config: dict) -> bool:
+    """Whether a joined recording holds the recordings of the config in their order. Compares the lengths and the first 10 ms
+    of each."""
     file = concat_dir / 'traces_cached_seg0.raw'
-    if file.stat().st_size != sum(rec.get_total_memory_size() for rec in recordings):
+    streams = [stream for found in streams_of(name, config).values() for stream in found]
+    if file.stat().st_size != sum(stream.samples * len(stream.channels) * 2 for stream in streams):
         return False
     start = 0
     with open(file, 'rb') as joined:
-        for rec in recordings:
-            for i in range(rec.get_num_segments()):
-                first = rec.get_traces(i, 0, min(rec.get_num_samples(i), 300)).tobytes()
-                joined.seek(start)
-                if joined.read(len(first)) != first:
-                    return False
-                start += rec.get_memory_size(i)
+        for stream in streams:
+            first = np.fromfile(stream.folder / 'continuous.dat', 'int16', min(stream.samples, 300) * stream.in_file)
+            first = first.reshape(-1, stream.in_file)[:, :len(stream.channels)].tobytes()
+            joined.seek(start)
+            if joined.read(len(first)) != first:
+                return False
+            start += stream.samples * len(stream.channels) * 2
     return True
+
+def get_layout(session_path: str, name: str):
+    """Where the contacts of a probe are, as a Probe of probeinterface."""
+    return read_openephys(streams_in(session_path)[name][0].folder.parents[3] / 'settings.xml', stream_name=name)
 
 class Probe:
     """Probe with multi-session recordings and synchronization events."""

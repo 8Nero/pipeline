@@ -1,0 +1,42 @@
+// The only script of the page.
+document.addEventListener('keydown', e => e.key === 'Escape' && emitEvent('escape'))
+
+// A line under the pointer with the time, and the value of every plot at that time.
+const line = document.createElement('div')
+line.className = 'cross'
+
+// How far down a plot is under the pointer, from 0 to 1. The points of its line are 0 to 1000 across and 0 to 100 down
+const downAt = (path, x) => {
+  const points = path.getAttribute('d').match(/-?[\d.]+/g).map(Number)
+  let best = 0
+  for (let i = 0; i < points.length; i += 2) if (Math.abs(points[i] - x) < Math.abs(points[best] - x)) best = i
+  return points[best + 1] / 100
+}
+const write = (words, top) => {
+  const label = document.createElement('b')
+  label.textContent = words
+  label.style.top = `${top}px`
+  line.append(label)
+}
+const two = n => String(n).padStart(2, '0')
+
+document.addEventListener('pointermove', e => {
+  line.remove()
+  const rec = e.target.closest?.('.st')?.closest('.rec')
+  if (!rec?.dataset.seconds) return
+  line.replaceChildren()
+  const box = rec.getBoundingClientRect(), at = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width))
+  const top = rec.querySelector('.st').getBoundingClientRect().top - 8
+  const s = Math.floor(+rec.dataset.start + at * rec.dataset.seconds)
+  write(`${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`, -22)
+  for (const plot of rec.querySelectorAll('.st[data-top]')) {
+    const { low, top: high, unit } = plot.dataset, path = plot.querySelector('.value'), place = plot.getBoundingClientRect()
+    if (!path?.getAttribute('d')) continue
+    const value = +high - downAt(path, at * 1000) * (high - low)
+    write(`${low < 0 && value >= 0 ? '+' : ''}${value.toFixed(unit === 'ms' ? 2 : 0).replace('-', '−')} ${unit}`, place.bottom - top - 24)
+  }
+  line.style.cssText = `left:${e.clientX}px;top:${top}px;height:${box.bottom - top}px`
+  line.classList.toggle('left', e.clientX > innerWidth - 90)
+  document.body.append(line)
+})
+for (const ends of ['pointerleave', 'scroll', 'pointerdown']) document.addEventListener(ends, () => line.remove(), true)

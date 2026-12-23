@@ -19,6 +19,7 @@ dependencies = [
     "matplotlib>=3.8",
     "kilosort>=4.1.7",
     "torch>=2.0",
+    "nicegui>=4.2,<5",
 ]
 
 [project.optional-dependencies]
@@ -31,6 +32,7 @@ dev = [
 [project.scripts]
 pipe = "pipeline.run_script:main"
 runner = "pipeline.runner:main"
+gui = "pipeline.gui:main"
 sort = "pipeline.sort:main"
 
 [build-system]

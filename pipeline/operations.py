@@ -12,7 +12,7 @@ The ADC has no sort and no align. Each job also keeps a status file, see status.
 """
 from .probe import Probe, is_joined, plot_sync_drift, same_data, to_adc_time
 from .sort import FAILED, is_sorted, kilosort_fs
-from .status import left_out, operation, sort_results
+from .status import is_replaced, left_out, operation, sort_results
 from .utils import ADC, copy_to_remote, format_unit, patiently, timed
 from .decimation import decimate, is_decimated
 
@@ -53,7 +53,7 @@ def downsample(
     log = logger.bind(stage="eeg")
 
     eeg_file = Path(output_file)
-    if is_decimated(eeg_file, [rec], config['target_fs']):
+    if is_decimated(eeg_file, rec.get_num_samples(), rec.get_num_channels(), rec.get_sampling_frequency(), config['target_fs']):
         log.info(f"EEG file already exists: {eeg_file}")
         return
 
@@ -106,11 +106,11 @@ def join(name: str, config: dict) -> None:
     output_dir = config['local_output'] / name
     concat_dir, eeg_file, geometry_file = output_dir / 'concat', output_dir / 'eeg.dat', output_dir / 'probe_geometry.png'
 
-    if is_joined(concat_dir) and same_data(concat_dir, probe.recordings):
+    if is_joined(concat_dir) and same_data(concat_dir, name, config):
         logger.info(f"Already joined: {concat_dir}")
         rec = si.read_binary_folder(concat_dir)
     else:
-        if concat_dir.exists() and not config['overwrite']:
+        if concat_dir.exists() and not is_replaced('join', name, config):
             logger.warning("The joined file is unfinished or holds other recordings, so it is made again")
         for file in (eeg_file, geometry_file):      # belong to the old one
             file.unlink(missing_ok=True)

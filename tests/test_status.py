@@ -122,6 +122,20 @@ def test_a_sort_of_other_recordings_is_protected(finished, sessions, capfd):
     assert pipe(config, '--probes', 'ProbeA', 'ADC') == 0
 
 
+def test_only_one_sort_is_made_again(finished, sessions, capfd):
+    """overwrite can also be a list of jobs. All other results stay, and other recordings are not a reason to replace them."""
+    files = {(probe, name): finished / 'local' / 'test' / probe / name for probe in ('ProbeA', 'ProbeB')
+             for name in ('concat/traces_cached_seg0.raw', 'kilosort/spike_times.npy')}
+    before = {key: file.stat().st_mtime_ns for key, file in files.items()}
+    assert pipe(write_config(finished, sessions, overwrite=[['sort', 'ProbeB']]), '--only', 'join', 'sort') == 0
+    assert [key for key, file in files.items() if file.stat().st_mtime_ns != before[key]] == [('ProbeB', 'kilosort/spike_times.npy')]
+
+    changed = write_config(finished, sessions[:1], overwrite=[['sort', 'ProbeB']])
+    assert pipe(changed) == 1 and 'The sort of ProbeA does not fit the config' in capfd.readouterr().err
+    assert pipe(changed, '--probes', 'ProbeB') == 0
+    assert states(changed, 'ProbeB') == ALL_DONE and states(changed, 'ProbeA')['sort'] == 'out of date'
+
+
 def test_an_old_sort_does_not_pass_for_the_new_one(finished, sessions, monkeypatch):
     """The new sort does not even start. The old one is still there and could be used again, but does not count."""
     monkeypatch.setenv('PYTHONPATH', os.environ['PYTHONPATH'].split(os.pathsep)[1])       # without Kilosort
@@ -250,8 +264,8 @@ def test_work_in_phy_is_not_on_the_server_yet(finished):
     (sorted_dir / 'phy.log').write_text('opened')
     assert states(config) == ALL_DONE       # only looked at it
 
-    (sorted_dir / 'cluster_group.tsv').write_text('cluster_id\tgroup\n0\tgood\n')
-    assert why(config, 'copy') == 'kilosort/cluster_group.tsv is not on the server'
+    (sorted_dir / 'cluster_info.tsv').write_text('cluster_id\tgroup\n0\tgood\n')
+    assert why(config, 'copy') == 'kilosort/cluster_info.tsv is not on the server'
     assert pipe(config, '--only', 'copy', '--probes', 'ProbeA') == 0
     assert states(config) == ALL_DONE
 

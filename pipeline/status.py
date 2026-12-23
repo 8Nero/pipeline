@@ -19,7 +19,7 @@ import numpy as np
 from loguru import logger
 
 from .decimation import is_decimated
-from .probe import can_read, is_joined, list_probes, probe_to_kilosort, read_recordings, same_data, to_adc_time
+from .probe import can_read, get_layout, is_joined, list_probes, probe_to_kilosort, same_data, streams_of, to_adc_time
 from .sort import is_sorted, kilosort_fs, sorted_samples
 from .utils import (ADC, STEPS, columns, files_in, format_duration, has_step, patiently, probe_label, read_record, timestamp,
                     versions, write_record)
@@ -41,7 +41,7 @@ def operation(fn):
             check_not_running(step, name, config)
             check_sorts(step, name, config)
             check_inputs(step, name, config)
-            if step in KEPT and config['overwrite']:
+            if step in KEPT and is_replaced(step, name, config):
                 discard(step, name, config)
             elif step in KEPT and state(step, name, config)[0] == 'done':
                 logger.info("Already done")
@@ -51,6 +51,11 @@ def operation(fn):
                 fn(name, config)
             logger.success(f"Done in {format_duration(time.perf_counter() - t0)}")
     return wrapper
+
+def is_replaced(step: str, name: str, config: dict) -> bool:
+    """Whether a job makes its results again. overwrite is True, False, or a list of such jobs, as [step, probe]."""
+    again = config['overwrite']
+    return [step, name] in again if isinstance(again, list) else bool(again)
 
 def check_not_running(step: str, name: str, config: dict) -> None:
     """Stop if another process does the same job right now."""
@@ -67,7 +72,7 @@ def check_not_running(step: str, name: str, config: dict) -> None:
 def check_sorts(step: str, name: str, config: dict) -> None:
     """Stop before a job replaces a sort of other recordings, or the joined file and sync map that go with it.
     It can hold hours of work in phy."""
-    if config['overwrite'] or step not in ('sync', 'join', 'sort'):
+    if step not in ('sync', 'join', 'sort'):
         return
     if step == 'sort':
         sorts = [(name, config)]
@@ -77,7 +82,9 @@ def check_sorts(step: str, name: str, config: dict) -> None:
     else:
         return
     for probe, kind in sorts:
-        if any(is_sorted(d) for d in sort_results(probe, kind)) and (why := other_recordings('sort', probe, kind)):
+        if is_replaced('sort', probe, config) or not any(is_sorted(d) for d in sort_results(probe, kind)):
+            continue
+        if why := other_recordings('sort', probe, kind):
             raise ValueError(f"The sort of {probe_label(probe)} does not fit the config: it was {why}. "
                              "To keep it, change run_name. To replace it, set overwrite: True for one run")
 
@@ -129,7 +136,7 @@ def recorded(step: str, name: str, config: dict):
 
     record = {'state': 'running', 'started': timestamp(), 'computer': platform.node(), 'pid': os.getpid()}
     if step != 'copy':
-        record['recordings'] = names_and_lengths(read_recordings(name, config))
+        record['recordings'] = names_and_lengths(name, config)
     record['settings'] = {key: config.get(key) for key in SETTINGS.get(step, []) if name != ADC}
     record['versions'] = versions()
     t0, ended = time.perf_counter(), threading.Event()
@@ -177,9 +184,9 @@ def sort_results(name: str, config: dict) -> dict[Path, Path]:
     folder = config['local_output'] / name
     if not config.get('per_shank'):
         return {folder / 'kilosort': folder / 'adc_spike_times.npy'}
-    found = read_recordings(name, config) if can_read(config) else []
+    found = list(streams_of(name, config)) if can_read(config) else []
     if found:
-        shanks = {int(k) for k in probe_to_kilosort(found[0][1].get_probe())['kcoords']}
+        shanks = {int(k) for k in probe_to_kilosort(get_layout(found[0], name))['kcoords']}
     else:
         shanks = {int(d.name.removeprefix('shank_')) for d in (folder / 'kilosort').glob('shank_*')}
     return {folder / 'kilosort' / f'shank_{k}': folder / f'adc_spike_times_{k}.npy' for k in sorted(shanks)}
@@ -205,15 +212,14 @@ def has_results(step: str, name: str, config: dict) -> bool:
 
 # ── Whether the results are up to date ────────────────────────
 
-def names_and_lengths(recordings: list) -> list:
-    return [[session, rec.get_total_samples()] for session, rec in recordings]
+def names_and_lengths(name: str, config: dict) -> list:
+    return [[Path(path).name, sum(stream.samples for stream in found)] for path, found in streams_of(name, config).items()]
 
 def other_recordings(step: str, name: str, config: dict) -> str:
     """Says so if a result was made from other recordings than those in the config."""
     if not can_read(config):
         return ''
-    recordings = read_recordings(name, config)
-    now = names_and_lengths(recordings)
+    now = names_and_lengths(name, config)
     before = read(status_file(step, name, config)).get('recordings')
     if before == now and step != 'join':
         return ''
@@ -225,7 +231,7 @@ def other_recordings(step: str, name: str, config: dict) -> str:
     # The joined file shows best what it was made from, also if a session was renamed or if there is no status file
     concat_dir = config['local_output'] / name / 'concat'
     if is_joined(concat_dir) and before in (None, read(status_file('join', name, config)).get('recordings')):
-        if same_data(concat_dir, [rec for _, rec in recordings]):
+        if same_data(concat_dir, name, config):
             return ''
     elif before in (None, now):
         return ''
@@ -243,7 +249,9 @@ def other_eeg(name: str, config: dict) -> str:
     eeg_file = config['local_output'] / name / 'eeg.dat'
     if not eeg_file.exists():
         return "there is no eeg.dat yet"
-    if can_read(config) and not is_decimated(eeg_file, [rec for _, rec in read_recordings(name, config)], config['target_fs']):
+    streams = [stream for found in streams_of(name, config).values() for stream in found] if can_read(config) else []
+    if streams and not is_decimated(eeg_file, sum(stream.samples for stream in streams), len(streams[0].channels), streams[0].fs,
+                                    config['target_fs']):
         return f"eeg.dat does not have the rate {config['target_fs']}"
     return ''
 
@@ -269,15 +277,19 @@ def _fits(adc_file: Path, results_dir: Path, sync_map_file: Path) -> bool:
 
 def not_copied(name: str, config: dict) -> str:
     """Says so if a file is not on the server, or was changed after the copy, for example in phy."""
-    folder = config['local_output'] / name
-    for file in files_in(folder, left_out(name, config)):
+    folder, copied = config['local_output'] / name, config['remote_output'] / name
+    phy = [f'{d.relative_to(folder)}/.phy' for d in (folder / 'kilosort', *folder.glob('kilosort/shank_*'))]
+    for file in files_in(folder, left_out(name, config) + phy):         # phy writes there and in its log even if one only looks
         path = file.relative_to(folder)
-        if '.phy' in path.parts or path.suffix == '.log':       # phy writes these even if one only looks
+        if path.suffix == '.log':
             continue
-        copied = config['remote_output'] / name / path
-        if not copied.exists():
-            return f"{path.as_posix()} is not on the server"
-        if file.stat().st_mtime > copied.stat().st_mtime + 2:   # some servers only keep whole seconds
+        try:
+            changed, copied_at = file.stat().st_mtime, (copied / path).stat().st_mtime
+        except FileNotFoundError:
+            if file.exists():       # and not gone since a moment ago
+                return f"{path.as_posix()} is not on the server"
+            continue
+        if changed > copied_at + 2:     # some servers only keep whole seconds
             return f"{path.as_posix()} was changed after the copy"
     return ''
 
@@ -309,33 +321,41 @@ def done_since(moment: str, step: str, name: str, config: dict) -> bool:
     return bool(started_at) and datetime.fromisoformat(started_at) >= datetime.fromisoformat(moment) \
         and state(step, name, config)[0] == 'done'
 
-def table(config: dict) -> str:
-    """How far every probe of a run is. Probes that are not on this computer are looked up on the server.
-    Changes nothing."""
+def standings(config: dict) -> dict[tuple[str, str], tuple[str, str, dict]]:
+    """How every job of a run stands, why, and what its status file says. Probes that are not on this computer are looked up
+    on the server. Changes nothing."""
     server = on_server(config) if config.get('remote_output') is not None else None
-    steps = [step for step in STEPS if step != 'copy' or server]
     names = list_probes(config) if can_read(config) else []
     for place in (config, server) if server else (config,):
         for folder in sorted(place['local_output'].glob('*')):
             if folder.name not in names and ((folder / 'status').is_dir() or (folder / 'sync_map.npy').exists()):
                 names.append(folder.name)
 
-    rows, notes, unknown = [['', *steps]], {}, False
+    found = {}
     for name in names:
         place = server if server and not (config['local_output'] / name).is_dir() else config
-        row = [probe_label(name)]
-        for step in steps:
-            word, why = state(step, name, place) if has_step(name, step) else (' ', '')
-            if word == 'removed' and place is server:
-                word = 'done'       # with copy_joined: False the joined file is not copied
-            if why:
-                notes.setdefault(f'{word}: {why.splitlines()[0]}', []).append(f'{probe_label(name)} {step}')
-            if word == 'done' and not read(status_file(step, name, place)):
-                word, unknown = 'done*', True
-            row.append(word or '-')
-        rows.append(row)
+        for step in STEPS:
+            if has_step(name, step) and (step != 'copy' or server):
+                word, why = state(step, name, place)
+                if word == 'removed' and place is server:
+                    word = 'done'       # with copy_joined: False the joined file is not copied
+                found[step, name] = word, why, read(status_file(step, name, place))
+    return found
 
-    text = [config['run_name'], '', *columns(rows)]
+def table(config: dict) -> str:
+    """How far every probe of a run is, as text."""
+    found = standings(config)
+    steps = [step for step in STEPS if step != 'copy' or config.get('remote_output') is not None]
+    rows, notes, unknown = {}, {}, False
+    for (step, name), (word, why, record) in found.items():
+        if why:
+            notes.setdefault(f'{word}: {why.splitlines()[0]}', []).append(f'{probe_label(name)} {step}')
+        if word == 'done' and not record:
+            word, unknown = 'done*', True
+        rows.setdefault(name, {})[step] = word or '-'
+
+    lines = [['', *steps]] + [[probe_label(name), *(row.get(step, ' ') for step in steps)] for name, row in rows.items()]
+    text = [config['run_name'], '', *columns(lines)]
     if notes:
         jobs = [', '.join(jobs) if len(jobs) < 3 else f'{len(jobs)} jobs' for jobs in notes.values()]
         text += ['', *columns([*zip(jobs, notes)])]
