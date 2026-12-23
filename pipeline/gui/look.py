@@ -8,11 +8,11 @@ from pathlib import Path, PureWindowsPath
 import numpy as np
 
 from .. import runner
-from ..probe import get_layout, is_joined, streams_in
+from ..probe import get_layout, is_joined, lacks, streams_in
 from ..sort import kilosort_fs
-from ..status import (KEPT, is_elsewhere, left_out, old_sorts, phy_caches, sort_results, server_answers, standings, status_file,
-                      where)
-from ..utils import ADC, files_in, probe_label, read_record
+from ..status import (KEPT, ONLY_THERE, has_sort, is_elsewhere, left_out, old_sorts, phy_caches, sort_results, server_answers, standings,
+                      status_file, where)
+from ..utils import ADC, STEPS, files_in, has_step, probe_label, read_record
 from . import configs, plots, progress
 
 GONE = 'This recording cannot be found.'
@@ -65,8 +65,9 @@ class Run:
     jobs: dict = field(default_factory=dict)        # {(step, probe): Job}
     problems: list = field(default_factory=list)    # (step, probe, what it is)
     before: list = field(default_factory=list)      # how long jobs of all runs took
-    elsewhere: set = field(default_factory=set)     # probes that are finished, but only on the server
+    elsewhere: set = field(default_factory=set)     # probes that are sorted, but only on the server. They are left alone
     old_sorts: dict = field(default_factory=dict)   # {probe: what is wrong with its sort}, if a new one would replace it
+    only_there: set = field(default_factory=set)    # those of them that are only on the server
     server: bool = True             # whether the folder for the copies can be reached
     minutes: float | None = None    # until all is done
     loses: float = 0                # minutes of work that a stop throws away
@@ -106,7 +107,8 @@ def read_sessions(paths: list[str]) -> tuple[list[Session], list[str]]:
             session.seconds = float(plots.raw_periods([path], main)[-1, 2])
             session.inputs = len(streams[ADC][0].channels) if ADC in streams else 0
         except (OSError, ValueError, LookupError) as exc:
-            session.missing = str(exc) if isinstance(exc, ValueError) and os.path.isdir(path) else GONE
+            why = lacks(path, exc) if isinstance(exc, OSError) else str(exc) if isinstance(exc, ValueError) else 'It cannot be read'
+            session.missing = why if os.path.isdir(path) else GONE
         else:
             probes += [name for name in streams if name not in probes]
             session.hours = hours(path, session.seconds)
@@ -173,16 +175,18 @@ def look(path: Path, line: list[dict]) -> Run:
         if probe not in run.off:
             run.jobs[step, probe] = finish(Job(state, why, record), step, probe, run)
 
+    run.elsewhere = {probe for probe in run.probes if is_elsewhere(probe, config)}
     stand(run, line)
     run.problems = [(step, probe, f'{probe_label(probe)} {step}: {job.why.splitlines()[0] if job.state == "failed" else job.note}')
                     for (step, probe), job in run.jobs.items() if job.state == 'failed' or job.wrong]
-    run.elsewhere = {probe for probe in run.probes if is_elsewhere(probe, config)}
     if not active and not any(session.missing for session in run.sessions):
         old = {probe: job.why for (step, probe), job in run.jobs.items() if step == 'sort' and job.state == 'out of date'}
         for step, probe in run.jobs:
             if probe not in run.elsewhere:
-                old |= old_sorts(step, probe, config)
+                old = old_sorts(step, probe, config) | old
         run.old_sorts = dict(sorted(old.items()))
+        run.only_there = {probe for probe, why in old.items() if why == ONLY_THERE
+                          or not any(has_sort(probe, {**config, 'per_shank': per_shank}) for per_shank in (False, True))}
     run.before = progress.earlier([*config['local_output'].parent.glob('*')])
     set_times(run)
     return run
@@ -190,7 +194,7 @@ def look(path: Path, line: list[dict]) -> Run:
 def stand(run: Run, line: list[dict]) -> None:
     """How the run as a whole stands: what the line says, or else its jobs."""
     run.place = in_line(run.config['local_output'], line)
-    word, states = run.place.get('state'), {job.state for job in run.jobs.values()}
+    word, states = run.place.get('state'), {job.state for (_, probe), job in run.jobs.items() if probe not in run.elsewhere}
     run.ahead = [other['name'] for other in line if word in ('waiting', 'running') and other['number'] < run.place['number']
                  and other['state'] in ('waiting', 'running')]
     if word in ('waiting', 'running', 'broken off'):
@@ -198,7 +202,7 @@ def stand(run: Run, line: list[dict]) -> None:
     elif word in ('done', 'failed') and run.stands == 'running' and 'running' in states:
         pass        # it has ended just now, and its jobs were read before that
     elif run.jobs:
-        run.stands = 'done' if states == {'done'} else 'ready' if states == {''} else 'partly'
+        run.stands = 'done' if states <= {'done'} else 'ready' if states == {''} else 'partly'
 
 SORTED = .02        # how large a sort is, as a part of the joined file
 SHORT = ['Drift', 'Detect', 'Cluster', 'Extract', 'Cluster', 'Save']        # the phases of a sort, for its cell
@@ -230,7 +234,7 @@ def set_times(run: Run) -> None:
 
     only, probes = (run.place['only'], run.place['probes']) if active else (None, None)
     jobs = [(step, probe) for step, probe in run.jobs if (not only or step in only)
-            and (not probes or probe in probes or probe_label(probe) in probes)]
+            and (probe in probes or probe_label(probe) in probes if probes else probe not in run.elsewhere)]
     left = progress.time_left(jobs, {job: run.jobs[job].state for job in jobs}, config, run.place if active else {}, usual, seen)
     run.minutes = None if left is None else left / 60
 
@@ -248,6 +252,9 @@ def glance(path: Path, line: list[dict]) -> Run:
             run.probes += [name] * (name not in run.probes)
     run.probes.sort(key=lambda name: name == ADC)
     run.stands = run.place.get('state', '')
+    jobs = [(step, name) for name in run.probes for step in STEPS if has_step(name, step) and (step != 'copy' or config.get('remote_output'))]
+    if run.stands == 'failed' and jobs and all(job in run.jobs and run.jobs[job].state == 'done' for job in jobs):
+        run.stands = 'done'     # by now, or what has failed was left out
     return run
 
 def finish(job: Job, step: str, probe: str, run: Run) -> Job:

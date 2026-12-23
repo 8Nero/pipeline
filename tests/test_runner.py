@@ -1,4 +1,5 @@
 """The waiting line, `runner`, and jobs that are done side by side."""
+import json
 import os
 import random
 import shutil
@@ -65,6 +66,18 @@ def test_what_a_run_has_replaced_is_not_replaced_again(tmp_path, sessions, monke
     number = runner.start(number)
     assert wait_until(over)[number]['state'] == 'done'
     assert '99\tgood' in mine.read_text() and (mine.parents[1] / 'shank_1' / 'params.py').exists()
+
+
+def test_what_may_be_replaced_when_a_run_goes_on(tmp_path, monkeypatch):
+    """The page has just looked and says so anew. In the terminal, it is what the run was allowed before."""
+    monkeypatch.setattr(runner, 'file', lambda number, kind: tmp_path / f'{number}.{kind}')
+    began = []
+    monkeypatch.setattr(runner, 'launch', lambda text, run: began.append(run['again']) or 2)
+    for again in (None, []):
+        (tmp_path / '1.yaml').write_text('')
+        (tmp_path / '1.json').write_text(json.dumps({'state': 'stopped', 'again': [['sort', 'ProbeB']], 'output': [str(tmp_path)]}))
+        runner.start(1, again)
+    assert began == [[['sort', 'ProbeB']], []]
 
 
 def test_a_server_that_does_not_answer_cannot_block_a_stop(tmp_path, monkeypatch):

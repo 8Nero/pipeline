@@ -6,6 +6,7 @@ seconds, so one that has gone silent was broken off.
 Wherever the results themselves can show that they are complete and up to date, they decide and not this file. So runs
 from before there were status files are understood too. They count as done, with unknown settings.
 """
+import filecmp
 import os
 import platform
 import threading
@@ -75,25 +76,71 @@ def check_not_running(step: str, name: str, config: dict) -> None:
         raise RuntimeError(f"Already running, {started(record)}")
 
 def old_sorts(step: str, name: str, config: dict) -> dict[str, str]:
-    """The probes with a sort of other recordings that a job would replace, or whose joined file and sync map it would replace.
-    Each with what is different. Also a sort that is only on the server. It can hold hours of work in phy."""
+    """The probes with a sort of other recordings that a job would replace, here or on the server, or whose joined file and sync
+    map it would replace. Each with what is different. Also a sort that is only on the server. It can hold hours of work in phy."""
     if step not in ('sync', 'join', 'sort'):
         return {}
     if step == 'sort':
-        if server_answers(config) and any(is_sorted(d) for d in sort_results(name, on_server(config))) \
-                and state('sort', name, config)[0] in ('', 'removed'):
+        if is_only_there(name, config):
             return {name: ONLY_THERE}
         sorts = [(name, config)]
-    elif other_recordings('join', name, config):
-        probes = [name] if name != ADC else [d.parent.name for d in sorted(config['local_output'].glob('*/kilosort'))]
-        sorts = [(probe, {**config, 'per_shank': per_shank}) for probe in probes for per_shank in (False, True)]
+    elif other_recordings('join', name, where(name, config)):
+        places = [config, on_server(config)] if server_answers(config) else [config]
+        probes = [name] if name != ADC else sorted({d.parent.name for place in places for d in place['local_output'].glob('*/kilosort')})
+        sorts = [(probe, {**where(probe, config), 'per_shank': per_shank}) for probe in probes for per_shank in (False, True)]
     else:
         return {}
-    return {probe: why for probe, kind in sorts if any(is_sorted(d) for d in sort_results(probe, kind))
-            and (why := other_recordings('sort', probe, kind))}
+    return {probe: why for probe, kind in sorts if has_sort(probe, kind) and (why := other_recordings('sort', probe, kind))}
+
+def has_sort(name: str, config: dict) -> bool:
+    """Whether there is a complete sort, at least of one shank."""
+    return any(is_sorted(d) for d in sort_results(name, config))
+
+def is_only_there(name: str, config: dict) -> bool:
+    """Whether the server has a sort of a probe and this computer has none, or not of every shank. A sort that was broken off
+    here has already asked about the one on the server, unless that one came later."""
+    if not server_answers(config) or not has_sort(name, on_server(config)):
+        return False
+    word = state('sort', name, config)[0]
+    if word in ('running', 'stopped', 'failed'):
+        return bool(came_later(name, config))
+    return word in ('', 'removed') or not has_sort(name, config)
+
+def came_later(name: str, config: dict) -> dict:
+    """What is known about another sort on the server that was copied or labelled after the sort here began. Nothing if there is
+    none. A copy that was broken off does not count, because it can be from here."""
+    there = on_server(config)
+    mine, theirs, copied = (read(status_file(step, name, place)) for step, place in (('sort', config), ('sort', there), ('copy', there)))
+    if copied.get('state') != 'done' or mine.get('started') == theirs.get('started') or not has_sort(name, there):
+        return {}
+    if mine:
+        labels = [d / 'cluster_group.tsv' for d in sort_results(name, there)]
+        since = max([datetime.fromisoformat(copied['started']).timestamp(), *(file.stat().st_mtime for file in labels if file.exists())])
+        is_other = since - datetime.fromisoformat(mine['started']).timestamp() >= 1     # it is written in whole seconds
+    else:       # only the files can tell
+        is_other = not any(filecmp.cmpfiles(d, there['local_output'] / d.relative_to(config['local_output']), ['spike_times.npy'])[0]
+                           for d in sort_results(name, config))
+    return (theirs or copied) if is_other else {}
+
+def check_copy(name: str, config: dict) -> None:
+    """Stop before the copy puts files of this computer between those of another sort on the server."""
+    if not server_answers(config) or is_replaced('sort', name, config):
+        return
+    there, why = on_server(config), ''
+    if has_sort(name, config):
+        if other := came_later(name, config):
+            why = f"another sort of {probe_label(name)}, {started(other)}"
+    elif has_sort(name, there) and not read(status_file('sort', name, config)):     # or else a new one is on its way
+        if other := other_recordings('sort', name, there):
+            why = f"a sort of {probe_label(name)} that was {other}"
+    if why:
+        raise ValueError(f"The server has {why}. The copy would mix up the two. "
+                         f"To keep both, first move {config['remote_output'] / name} to another folder")
 
 def check_sorts(step: str, name: str, config: dict) -> None:
     """Stop before a sort of other recordings is replaced without a word from you."""
+    if step == 'copy':
+        check_copy(name, config)
     for probe, why in old_sorts(step, name, config).items():
         if not is_replaced('sort', probe, config):
             raise ValueError(f"The sort of {probe_label(probe)} {why if why == ONLY_THERE else f'does not fit the config: it was {why}'}. "
@@ -195,8 +242,13 @@ def where(name: str, config: dict) -> dict:
     return config if (config['local_output'] / name).is_dir() or not server_answers(config) else on_server(config)
 
 def is_elsewhere(name: str, config: dict) -> bool:
-    """Whether a probe is finished, but only on the server: by another workstation, or it was deleted here after the copy."""
-    return where(name, config) is not config and state('sort' if has_step(name, 'sort') else 'sync', name, on_server(config))[0] == 'done'
+    """Whether a probe is sorted, but only on the server: by another workstation, or it was deleted here after the copy."""
+    steps = ['sort'] if has_step(name, 'sort') else ['sync', 'join']
+    return where(name, config) is not config and all(state(step, name, on_server(config))[0] == 'done' for step in steps)
+
+def not_done_there(name: str, config: dict) -> list[str]:
+    """The steps of such a probe that are not done on the server. With copy_joined: False, the joined file is not there."""
+    return [step for step in STEPS if has_step(name, step) and state(step, name, on_server(config))[0] not in ('done', 'removed')]
 
 def started(record: dict) -> str:
     return f"started on {record['computer']}, {record['started'][:16]}"
@@ -249,8 +301,8 @@ def other_recordings(step: str, name: str, config: dict) -> str:
         return ''
     if not can_read(config):        # they went away while a run goes on, which still knows them
         return '' if before in (None, now) else "made from other recordings"
-    if before and len(now) < len(before) and [session for session, _ in before] == [Path(path).name for path in config['session_paths']]:
-        return ''       # someone has deleted this probe from the sessions since then
+    if before and not now and [session for session, _ in before] == [Path(path).name for path in config['session_paths']]:
+        return ''       # someone has deleted this probe from all sessions since then
     if before == now and step != 'join':
         return ''
     if before is None and step == 'sort':       # without a status file, at least the length can be compared

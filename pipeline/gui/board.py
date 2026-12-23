@@ -1,10 +1,8 @@
 """The upper part of the page: the title with the list of sessions, start and stop, and the board."""
 import re
 from datetime import datetime, timedelta
+from pathlib import Path, PureWindowsPath
 
-from pathlib import Path
-
-from ..status import ONLY_THERE
 from ..utils import ADC, STEPS, probe_label
 from . import configs
 from .draw import tag, text_field
@@ -86,12 +84,14 @@ def news(big: str, small: str = '', **more):
 def go(page) -> list:
     """How the run stands, and the one thing to do about it."""
     run, shown = page.run, []
-    if page.busy:
-        return [news(page.busy + ' …')]
+    if page.busy or page.path in page.starting:
+        return [news((page.busy or 'Starting') + ' …')]
     if page.asks and page.asks[0] == 'replace':
-        names = ', '.join(probe_label(probe) for _, probe in page.asks[1])
-        why = 'is only on the server, maybe from another computer' if {*run.old_sorts.values()} == {ONLY_THERE} else 'was made from other recordings'
-        return [news(f'Replace the sort of {names}?', f'It {why}. Your work in phy goes too'),
+        probes = [probe for _, probe in page.asks[1]]
+        there = [probe for probe in probes if probe in run.only_there]
+        which = 'It' if there == probes else f'The one of {names(there)}'
+        why = f'{which} is only on the server, maybe from another computer' if there else 'It was made from other recordings'
+        return [news(f'Replace the sort of {names(probes)}?', f'{why}. Your work in phy goes too'),
                 tag('button.btn', 'Replace', key='replace', disabled=not page.ripe, on_click=lambda _: page.start(again=page.asks[1])),
                 tag('button.btn.first-choice', 'Keep both', key='both', disabled=not page.ripe, on_click=page.keep_both),
                 tag('button.x', icon(CLOSE), key='no', on_click=lambda _: page.ask(None), aria_label='Cancel', title='Cancel')]
@@ -114,23 +114,34 @@ def go(page) -> list:
     elif run.stands == 'waiting':
         shown += [news('Next' if run.ahead else 'Starting', f'after {", ".join(run.ahead)}' if run.ahead else ''),
                   tag('button.btn', 'Cancel', key='go', on_click=page.stop)]
-    elif run.stands == 'done':
-        shown += [news('All done', ''), tag('button.btn', 'Open folder', key='folder', on_click=page.open_folder)]
-    elif run.stands == 'empty' and (bad := next((session for session in run.sessions if session.missing not in ('', GONE)), None)):
+    elif bad := bad_recording(run):
         shown.append(news(f'{bad.name} cannot be used', bad.missing))
+    elif run.stands == 'done':
+        rest = [probe for probe in run.probes if any(job.state != 'done' for (_, name), job in run.jobs.items() if name == probe)]
+        shown += [news('Nothing left to do here', f'The files of {names(rest)} are on the server') if rest else news('All done'),
+                  tag('button.btn', 'Open folder', key='folder', on_click=page.open_folder)]
     elif run.stands == 'empty' and (gone := [session.name for session in run.sessions if session.missing]):
         shown.append(news(f'{", ".join(gone) if len(gone) < len(run.sessions) else "The recordings"} cannot be found',
                           f'Connect the server{", or leave it out" if len(gone) < len(run.sessions) else ""}'))
     elif run.stands != 'empty':
         if run.stands == 'broken off':
             shown.append(news('Broken off', f'the computer or the program stopped, {run.place["since"][5:16]}'))
-        elif run.place.get('state') == 'failed' and not any(run.place['why'].startswith(f'{probe_label(probe)} {step}: ')
-                                                            for step, probe in run.jobs):       # no cell shows it
+        elif run.place.get('state') == 'failed' and not any(
+                run.place['why'].startswith(f'{probe_label(probe)} {step}: ')
+                for (step, probe), job in run.jobs.items() if job.state in ('failed', 'done')):     # no cell shows it, and it still holds
             shown.append(news('The last run failed', plain(run.place['why']).partition('\n')[0].rstrip(':')))
         word = 'Start' if run.stands == 'ready' else 'Continue'
         time = f' about {about(run.minutes)}' if run.minutes else None
         shown.append(tag('button.btn.first-choice', word + after, time and tag('i', time), key='go', on_click=page.start))
     return shown
+
+def names(probes: list[str]) -> str:
+    return ', '.join(map(probe_label, probes))
+
+def bad_recording(run):
+    """A recording that is there but cannot be read. Not if the results were made from it, then it does not matter any more."""
+    known = {name for job in run.jobs.values() for name, _ in job.record.get('recordings') or []}
+    return next((one for one in run.sessions if one.missing not in ('', GONE) and PureWindowsPath(one.path).name not in known), None)
 
 def sessions(page):
     """The list of sessions. Every one is drawn as a tiny board."""

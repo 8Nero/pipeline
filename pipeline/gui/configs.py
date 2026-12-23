@@ -149,7 +149,7 @@ def _check(path: Path, _changed: int) -> dict:
         return config
     except yaml.YAMLError as exc:
         where = f'line {exc.problem_mark.line + 1}: ' if getattr(exc, 'problem_mark', None) else ''
-        raise ValueError(f"{path.name}, {where}{QUOTES if 'escape' in str(exc) else MISTAKE if where else exc}") from None
+        raise ValueError(f"{path.name}, {where}{QUOTES if 'escape' in str(getattr(exc, 'problem', '')) else MISTAKE if where else exc}") from None
     except KeyError as exc:
         raise ValueError(f"{path.name} has no {exc.args[0]}") from None
     except (AttributeError, TypeError, UnicodeDecodeError) as exc:

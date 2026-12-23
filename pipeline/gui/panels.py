@@ -1,7 +1,6 @@
 """The lower part of the page: a panel for a probe, one for a moment of a recording, and one for a step."""
 from pathlib import Path
 
-from ..status import ONLY_THERE
 from ..utils import ADC, format_size, probe_label
 from .board import CLOSE, LEFT, RIGHT, about, colour, icon, paths, plain
 from .draw import tag, text_field
@@ -184,7 +183,7 @@ def again_button(page, step: str, probe: str) -> list:
     """Run one job again. A sort can hold work of yours, so that needs a second click. One that has failed goes on where it was."""
     run, whole = page.run, [[step, probe]]
     if page.asks == ('again', step, probe):
-        there = ' on the server' if probe in run.elsewhere or run.old_sorts.get(probe) == ONLY_THERE else ''
+        there = ' on the server' if probe in run.elsewhere | run.only_there else ' here and on the server' if run.config.get('remote_output') else ''
         return [note(f'This replaces the sort{there}, also what you changed in phy.', ''),
                 tag('div.acts', tag('button.btn.little.first-choice', 'Replace', key='replace', disabled=not page.ripe,
                                     on_click=lambda _: page.run_again(step, probe, whole)),

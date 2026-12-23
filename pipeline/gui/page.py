@@ -29,6 +29,7 @@ from nicegui import app, background_tasks, core, ui
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import runner
+from ..status import ONLY_THERE
 from ..utils import ADC, read_record, setup_logger, write_record
 from . import board, configs, look, panels
 from .draw import draw, tag
@@ -53,6 +54,9 @@ def memory() -> dict:
 def remember(**values) -> None:
     write_record(notes(), memory() | values)
 
+def in_words(exc: Exception) -> str:
+    return f'{exc.strerror}: {exc.filename}' if isinstance(exc, OSError) and exc.strerror else str(exc)
+
 async def aside(where: ThreadPoolExecutor, fn, *args):
     """Do something in a thread, so the page goes on."""
     def go():
@@ -76,8 +80,9 @@ class Page:
         self.ripe = True                # whether a click can be meant for the question, and not for what was there before
         self.busy = ''                  # what it is doing for you just now
         self.making = False             # whether it is writing a new session
-        self.checks = 0                 # folders that you have typed, and that have not answered yet
-        self.refused = -9.              # when one was wrong
+        self.typed = {}                 # {(config, setting): something} for a folder that you have typed and that has not answered yet
+        self.refused = {}               # {config: (when, why)} for the last change, if it was not made
+        self.starting = set()           # configs whose run starts as soon as their last change is there
         self.lock = asyncio.Lock()      # one after the other
         self.trouble = ''               # why the config cannot be read
         self.stumbled = 0               # how often in a row that was so
@@ -132,19 +137,21 @@ class Page:
         self.runs = await aside(RESULTS, lambda: [look.glance(file, self.line) for file in configs.find(Path.cwd())])
 
     async def read_fresh(self) -> None:
-        turn, fresh = self.turn, await aside(RESULTS, self.others)
+        turn, found = self.turn, await aside(RESULTS, self.others, self.run if self.path else None, self.raw)
         if turn == self.turn:
-            self.fresh = fresh
+            self.fresh, self.raw, self.away = found
 
-    def others(self) -> list:
-        """Recordings that could be added: to this session from the folders of its recordings, or to a new one."""
-        if self.path and self.run:
-            mine = [session.path for session in self.run.sessions]
-            return look.new_recordings(list(dict.fromkeys(str(Path(path).parent) for path in mine)), set(mine))
+    @staticmethod
+    def others(run: look.Run | None, raw: str) -> tuple[list, str, str]:
+        """Recordings that could be added: to this session from the folders of its recordings, or to a new one from the folder raw.
+        Also this folder, and why it cannot be read."""
+        if run:
+            mine = [session.path for session in run.sessions]
+            return look.new_recordings(list(dict.fromkeys(str(Path(path).parent) for path in mine)), set(mine)), raw, ''
         known = [path for file in configs.find(Path.cwd()) for path in configs.value_of(file, 'session_paths') or []]
-        self.raw = self.raw or (str(Path(known[0]).parent) if known else '')
-        self.away = configs.wrong_folder(self.raw) if self.raw else ''
-        return look.new_recordings([self.raw], set(known)) if self.raw else []
+        raw = raw or (str(Path(known[0]).parent) if known else '')
+        away = configs.wrong_folder(raw) if raw else ''
+        return look.new_recordings([raw], set(known)) if raw and not away else [], raw, away
 
     async def read(self) -> None:
         """How the run is. Compares everything only if a status file or the config has changed, or now and then."""
@@ -250,7 +257,7 @@ class Page:
             except Exception as exc:
                 if not isinstance(exc, OSError | ValueError | RuntimeError | LookupError | argparse.ArgumentError):
                     logger.exception("This did not work")
-                self.say(f'{exc.strerror}: {exc.filename}' if isinstance(exc, OSError) and exc.strerror else str(exc), wrong=True)
+                self.say(in_words(exc), wrong=True)
                 worked = False
             finally:
                 self.busy = '' if words else self.busy
@@ -364,27 +371,25 @@ class Page:
 
     # ── The config ───────────────────────────────────────────
 
-    async def change(self, values, folder: str | None = None) -> None:
+    async def change(self, values, of: tuple | None = None) -> None:
         """Change the config. values: a function that gets the config as it is by then, and returns what is new in it.
-        folder: has to be there. A server can take a while to say so, and until then the Stop button must work."""
-        path, past, future = self.path, self.past, self.future      # you may have opened another one when its turn comes
-        if folder:
-            self.checks += 1
-            why = await aside(RESULTS, configs.wrong_folder, folder)
-            self.checks -= 1
-            if why:
-                self.refused = time.monotonic()
-                return self.say(why, wrong=True)
+        of: the config and its texts for undo and redo, if you may have opened another one meanwhile."""
+        path, past, future = of or (self.path, self.past, self.future)
+        self.refused.pop(path, None)
 
         def go():
-            before = configs.read(path)
-            after = configs.change(before, **values(configs.check(path)))
-            if why := configs.wrong_paths(configs.written(after)):
-                raise ValueError(why)
-            if after != before:
-                configs.write(path, after, before)
-                past.append((before, after))
-                future.clear()
+            try:
+                before = configs.read(path)
+                after = configs.change(before, **values(configs.check(path)))
+                if why := configs.wrong_paths(configs.written(after)):
+                    raise ValueError(why)
+                if after != before:
+                    configs.write(path, after, before)
+                    past.append((before, after))
+                    future.clear()
+            except Exception as exc:
+                self.refused[path] = time.monotonic(), in_words(exc)
+                raise
         await self.do('', go)
 
     async def undo(self, _) -> None:
@@ -400,10 +405,21 @@ class Page:
             target.append(source.pop())
 
     async def set(self, name: str, value) -> None:
-        """One setting from a panel."""
+        """One setting from a panel. A folder has to be there. A server can take a while to say so, and until then the Stop button
+        must work. What you have typed last counts, also if it answers first."""
         def values(config):
             return {name: value} | ({'copy_mode': 'newer'} if name == 'remote_output' and 'copy_mode' not in config else {})
-        await self.change(values, folder=value if name.endswith('_output') else None)
+        this = self.path, self.past, self.future
+        self.typed[self.path, name] = mine = object()
+        self.refused.pop(self.path, None)
+        why = await aside(RESULTS, configs.wrong_folder, value) if value and name.endswith('_output') else ''
+        if self.typed.get((this[0], name)) is not mine:
+            return
+        del self.typed[this[0], name]
+        if why:
+            self.refused[this[0]] = time.monotonic(), why
+            return self.say(why, wrong=True)
+        await self.change(values, this)
 
     def folder_of(self, name: str) -> str:
         """A folder just as it is written in the config."""
@@ -480,7 +496,7 @@ class Page:
 
     async def set_raw(self, folder: str) -> None:
         """Where the recordings are. Also a wrong folder stays in its field, so you can correct it, and others() says so."""
-        self.raw, self.fresh, self.message = folder, None, ''
+        self.raw, self.fresh, self.message, self.turn = folder, None, '', self.turn + 1
         self.soon(self.tick())
         if not await aside(RESULTS, configs.wrong_folder, folder):
             remember(raw=folder)
@@ -511,27 +527,44 @@ class Page:
     async def start(self, _=None, again: list | None = None) -> None:
         """Put the run in the line. A sort that does not fit the recordings any more, or is only on the server, needs a word
         from you. again: the sorts that you have agreed to replace."""
-        if self.busy or not self.run or not (run := await self.settled()):
+        if not (run := await self.settled()):
             return
         sorts = self.in_the_way(run)
         if sorts != (again or []):
-            if run is not self.run:
-                return self.say(f'{run.name} did not start, because a sort is in the way', wrong=True)
-            return self.ask(('replace', sorts) if sorts else None)
-        if set(run.probes) - run.off <= run.elsewhere:
-            return self.say('Everything is on the server already')
+            return self.question(run)
+        if run.stands == 'done':
+            return self.paint()
         await self.do('Starting', self.launch, run, again or [])
 
+    def question(self, run: look.Run) -> None:
+        """Ask about the sorts that are in the way. You may have opened another session meanwhile."""
+        if run.path != self.path:
+            return self.say(f'{run.name} did not start, because a sort is in the way', wrong=True)
+        sorts = self.in_the_way(run)
+        self.ask(('replace', sorts) if sorts else None)
+
     async def settled(self) -> look.Run | None:
-        """The run after your last change, which can still be on its way to a slow server. None if that change was refused."""
-        run, self.busy = self.run, 'Starting'
+        """The run on the screen as it is after your last change, which can still be on its way to a slow server. None if that
+        change was not made, or if the run is about to start already."""
+        path, clicked = self.path, time.monotonic()
+        if self.busy or not self.run or path in self.starting:
+            return None
+        name = self.run.name
+        self.starting.add(path)
         self.paint()
-        while self.checks or self.lock.locked() or self.seen is None and self.path == run.path and not self.trouble:
-            await asyncio.sleep(.1)
-        self.busy = ''
-        if time.monotonic() - self.refused < 1:
-            return self.paint()
-        return self.run if self.path == run.path else run       # you may have opened another one meanwhile
+        try:
+            while any(config == path for config, _ in self.typed) or self.lock.locked() \
+                    or self.path == path and self.seen is None and not self.trouble:
+                await asyncio.sleep(.1)
+            when, why = self.refused.pop(path, (0, ''))
+            if when > clicked - 1:      # you click on Start to leave a field, so the change can be refused just before that
+                return self.say(f'{name} did not start. {why}', wrong=True)
+            return self.run if self.path == path else await aside(LOOKS, look.look, path, self.line)
+        except (OSError, ValueError) as exc:
+            return self.say(f'{name} did not start. {in_words(exc)}', wrong=True)
+        finally:
+            self.starting.discard(path)
+            self.paint()
 
     def launch(self, run: look.Run, again: list, probes: list[str] | None = None) -> None:
         place = run.place
@@ -546,7 +579,9 @@ class Page:
     async def keep_both(self, _) -> None:
         """Leave the old results where they are, and go on under a new name, with a config of its own. The old config gets back
         what it said when the old sort was made, so its session looks as before."""
-        run, past, made = self.run, self.past, []
+        past, made = self.past, []
+        if not (run := await self.settled()) or not run.old_sorts:
+            return
         places = [run.config[place].parent for place in ('local_output', 'remote_output') if run.config.get(place)]
         records = [run.jobs['sort', probe].record for probe in run.old_sorts if ('sort', probe) in run.jobs]
         old = next(([name for name, _ in record['recordings']] for record in records if record.get('recordings')), [])
@@ -560,7 +595,7 @@ class Page:
             configs.write(run.path, before, text)
             runner.add(str(made[0]), again=[])
         await self.do('Starting', go)
-        if made:
+        if made and self.path == run.path:      # or else you have opened another one meanwhile
             self.show(made[0])
 
     def other_run(self) -> dict | None:
@@ -583,10 +618,10 @@ class Page:
 
     async def run_again(self, step: str, probe: str, again: list) -> None:
         """One job, and then what follows from it. again: what is made anew. Empty: only what is missing."""
-        if self.busy or not self.run or not (run := await self.settled()):
+        if not (run := await self.settled()):
             return
-        if step != 'sort' and run.old_sorts and probe in (ADC, *run.old_sorts):
-            return await self.start()       # a sort of other recordings is in the way
+        if step != 'sort' and (probe in run.old_sorts or probe == ADC and {*run.old_sorts.values()} - {ONLY_THERE}):
+            return self.question(run)
         await self.do('Starting', self.launch, run, again, [probe])
 
 

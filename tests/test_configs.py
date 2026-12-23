@@ -138,9 +138,10 @@ def test_what_is_wrong_is_said_in_one_line(tmp_path, old, now, why):
     file.write_text(GOOD, encoding='utf-8')
     assert check(file)['session_paths'] == ['/a', '/b', '/d']
     file.write_text(GOOD.replace(old, now) + '\n', encoding='utf-8')
+    file = file.rename(tmp_path / 'an_escape_task.yaml')        # the name of a file is no reason
     with pytest.raises(ValueError, match=why) as wrong:
         check(file)
-    assert '\n' not in str(wrong.value) and 'a.yaml' in str(wrong.value)
+    assert '\n' not in str(wrong.value) and 'an_escape_task.yaml' in str(wrong.value)
 
 
 @pytest.mark.parametrize('folder', ['/no\u00a0break', '/\u5b9f\u9a13\u3000\u30c7\u30fc\u30bf', '/caf\u00e9', '/a b'])

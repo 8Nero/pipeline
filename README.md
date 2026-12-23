@@ -154,7 +154,7 @@ pipe /path/to/config.yaml --probes ProbeB         # workstation 2
 
 `--status` looks on the server for probes that are not on this computer, so every workstation shows what the others have copied. On the page, switch off the probes that another workstation does.
 
-A probe that is finished on the server is left alone, also if you delete it on this computer. To do it again here, use `--probes` and `overwrite: True`. This replaces its sort on the server too.
+A probe that is finished on the server is left alone, also if you delete it on this computer. To do it again here, use `--probes` and `overwrite: True`. This replaces its sort on the server too. If two workstations have sorted the same probe, the second copy stops, so the two sorts do not get mixed up.
 
 ### Configuration
 

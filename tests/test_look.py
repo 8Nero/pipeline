@@ -48,6 +48,39 @@ def test_who_has_the_sort(finished):
     assert run.old_sorts == {'ProbeB': ONLY_THERE}
 
 
+def test_what_another_workstation_has_is_not_done_here(finished, sessions):
+    """There is no more to do on this computer, although a step of ProbeA is out of date."""
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeA')
+    write_config(finished, sessions, target_fs=2500.0)
+    run = seen(finished)
+    assert run.jobs['join', 'ProbeA'].state == 'out of date' and run.stands == 'partly'
+    for name in ('ProbeB', 'OneBox-ADC'):
+        shutil.rmtree(finished / 'local' / 'test' / name)
+    assert seen(finished).stands == 'done'
+
+    # With other recordings, it is asked about like every other sort
+    write_config(finished, sessions[:1])
+    run = seen(finished)
+    assert run.stands == 'partly' and [*run.old_sorts] == ['ProbeA', 'ProbeB'] and run.only_there == {'ProbeA', 'ProbeB'}
+
+
+def test_a_file_is_missing_in_a_recording(finished, sessions, tmp_path):
+    """So the server is there."""
+    raw = shutil.copytree(sessions[0], tmp_path / 'raw' / 'recording_0')
+    write_config(finished, [str(raw)])
+    next(raw.rglob('*ProbeA/continuous.dat')).unlink()
+    assert 'ProbeA/continuous.dat cannot be read' in seen(finished).sessions[0].missing
+
+
+def test_a_failed_run_in_the_list(finished, sessions):
+    line = [{'number': 1, 'state': 'failed', 'why': '', 'output': [str(finished / 'local' / 'test')]}]
+    assert look.glance(finished / 'config.yaml', line).stands == 'done'         # by now
+    (finished / 'local' / 'test' / 'ProbeB' / 'status' / 'copy.json').unlink()      # it was refused, so there is no file
+    assert look.glance(finished / 'config.yaml', line).stands == 'failed'
+    write_config(finished, sessions, probe_filter=['ProbeB'])
+    assert look.glance(finished / 'config.yaml', line).stands == 'done'
+
+
 def test_the_end_of_a_run(finished):
     """The line says so first. Until the jobs are read again, nothing else shows."""
     run = seen(finished)

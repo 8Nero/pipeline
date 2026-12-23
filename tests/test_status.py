@@ -1,8 +1,11 @@
 """The status files, `pipe --status`, and what happens to results when the recordings or settings change."""
+import gc
+import json
 import os
 import shutil
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -328,9 +331,110 @@ def test_a_sort_that_is_only_on_the_server_is_not_replaced(finished, sessions, c
     assert pipe(write_config(finished, sessions, overwrite=True), '--probes', 'ProbeA') == 0
     assert '99\tgood' not in mine.read_text()
 
-    shutil.rmtree(finished / 'local' / 'test')
-    assert pipe(write_config(finished, sessions)) == 0 and 'Finished on the server already: ' in capfd.readouterr().err
+    gc.collect()        # Windows does not delete the joined file while the run above still has it open
+    for name in ('ProbeA', 'ProbeB', 'OneBox-ADC'):
+        shutil.rmtree(finished / 'local' / 'test' / name)
+    assert pipe(write_config(finished, sessions)) == 0 and 'On the server already, so not done here: ' in capfd.readouterr().err
     assert not (finished / 'local' / 'test' / 'ProbeA').exists()
+
+
+def test_a_deleted_sort_whose_status_file_is_still_here(finished, sessions):
+    there = finished / 'remote' / 'test' / 'ProbeA'
+    before = results(there)
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeA' / 'kilosort')
+    assert pipe(finished / 'config.yaml', '--probes', 'ProbeA') == 1
+    assert pipe(write_config(finished, sessions[:1]), '--probes', 'ProbeA') == 1
+    assert results(there) == before
+
+
+def rig_2(finished, moment):
+    """The sort of ProbeA on the server is from another workstation, which has copied it at this time."""
+    folder = finished / 'remote' / 'test' / 'ProbeA'
+    for step in ('sort', 'copy'):
+        file = folder / 'status' / f'{step}.json'
+        file.write_text(json.dumps(read(file) | {'computer': 'RIG-2', 'started': moment}))
+    labels = folder / 'kilosort' / 'cluster_group.tsv'
+    labels.write_text('cluster_id\tgroup\n77\tgood\n')
+    os.utime(labels, (datetime.fromisoformat(moment).timestamp(),) * 2)
+    return results(folder) | {'labels': labels.read_bytes()}
+
+
+def test_another_workstation_was_faster(finished, sessions, monkeypatch, capfd):
+    """The sort was broken off here, or it was not copied yet. Meanwhile, someone has made one on another computer."""
+    config, here, there = finished / 'config.yaml', finished / 'local' / 'test' / 'ProbeA', finished / 'remote' / 'test' / 'ProbeA'
+    theirs = rig_2(finished, '2099-01-01 10:00:00+01:00')
+    now = lambda: results(there) | {'labels': (there / 'kilosort' / 'cluster_group.tsv').read_bytes()}
+    os.utime(here / 'kilosort' / 'spike_times.npy')
+    assert pipe(config) == 1 and 'another sort of ProbeA, started on RIG-2' in capfd.readouterr().err
+    assert now() == theirs
+
+    monkeypatch.setenv('KILOSORT_FAILS_FOR', 'ProbeA')
+    assert pipe(write_config(finished, sessions, remote_output=None, overwrite=True), '--probes', 'ProbeA', '--only', 'sort') == 1
+    monkeypatch.delenv('KILOSORT_FAILS_FOR')
+    assert states(write_config(finished, sessions))['sort'] == 'failed'
+    assert pipe(config) == 1 and 'only on the server' in capfd.readouterr().err
+    assert now() == theirs
+
+    rig_2(finished, '2001-01-01 10:00:00+01:00')        # it was there before, so the sort here was started all the same
+    assert pipe(config) == 0 and states(config) == ALL_DONE
+    assert '77' not in (there / 'kilosort' / 'cluster_group.tsv').read_text()
+
+
+def test_the_other_sort_has_labels_that_are_newer(finished, capfd):
+    """The server was away when the sort here began, so nobody was asked. The labels would stay, with the spikes from here."""
+    config, there = finished / 'config.yaml', finished / 'remote' / 'test' / 'ProbeA'
+    theirs = rig_2(finished, '2001-01-01 10:00:00+01:00')
+    os.utime(there / 'kilosort' / 'cluster_group.tsv', (4e9, 4e9))
+    assert pipe(config, '--only', 'copy') == 1 and 'would mix up the two' in capfd.readouterr().err
+    assert results(there) | {'labels': (there / 'kilosort' / 'cluster_group.tsv').read_bytes()} == theirs
+
+
+def test_a_copy_that_was_broken_off(finished, sessions):
+    """Half of the new sort is there, the rest is from the old one. This is no other workstation."""
+    config, there = finished / 'config.yaml', finished / 'remote' / 'test' / 'ProbeA'
+    old = (there / 'status' / 'sort.json').read_text()
+    assert pipe(write_config(finished, sessions, remote_output=None, overwrite=True), '--probes', 'ProbeA') == 0
+    write_config(finished, sessions)
+    (there / 'status' / 'copy.json').write_text(json.dumps(read(there / 'status' / 'copy.json') | {
+        'state': 'running', 'started': '2099-01-01 10:00:00+01:00', 'computer': 'another node of the cluster'}))
+    os.utime(there / 'status' / 'copy.json', (1e9, 1e9))
+    assert pipe(config) == 0 and states(config) == ALL_DONE and (there / 'status' / 'sort.json').read_text() != old
+
+
+def test_a_sort_that_was_brought_back_without_its_status_file(finished):
+    """It is the same as the one on the server, so new labels are copied."""
+    here, there = (finished / place / 'test' / 'ProbeA' for place in ('local', 'remote'))
+    (here / 'status' / 'sort.json').unlink()
+    (here / 'kilosort' / 'cluster_group.tsv').write_text('cluster_id\tgroup\n77\tgood\n')
+    assert pipe(finished / 'config.yaml', '--only', 'copy') == 0
+    assert '77' in (there / 'kilosort' / 'cluster_group.tsv').read_text()
+
+    spikes = here / 'kilosort' / 'spike_times.npy'
+    spikes.write_bytes(spikes.read_bytes()[:-8] + b'12345678')
+    assert pipe(finished / 'config.yaml', '--only', 'copy') == 1
+
+
+@pytest.mark.parametrize('more, options', [({'per_shank': True}, []), ({}, ['--only', 'sync', 'join', 'copy']), ({}, ['--probes', 'ProbeB', 'ADC'])])
+def test_the_joined_file_of_a_sort_on_the_server(finished, sessions, more, options):
+    """It stays too, and also the ADC that this sort was aligned to."""
+    before = results(finished / 'remote')
+    shutil.rmtree(finished / 'local' / 'test')
+    assert pipe(write_config(finished, sessions[:1], **more), *options) == 1
+    assert results(finished / 'remote') == before
+
+
+def test_what_the_other_workstation_has_not_finished(finished, capfd):
+    """A sorted probe is left alone, but nobody says that all of it is done. An ADC that was never joined is done here."""
+    there = finished / 'remote' / 'test'
+    for file in (there / 'ProbeA' / 'adc_spike_times.npy', there / 'ProbeA' / 'status' / 'align.json', there / 'OneBox-ADC' / 'status' / 'join.json'):
+        file.unlink()
+    shutil.rmtree(there / 'OneBox-ADC' / 'concat')
+    shutil.rmtree(finished / 'local' / 'test')
+    assert pipe(finished / 'config.yaml') == 0
+    said = capfd.readouterr().err
+    assert 'not done here: ProbeA, ProbeB.' in said and 'But align of ProbeA is not done there' in said
+    assert {folder.name for folder in (finished / 'local' / 'test').iterdir()} == {'OneBox-ADC', 'logs'}
+    assert (there / 'OneBox-ADC' / 'concat' / 'binary.json').exists()
 
 
 def test_the_recordings_go_away_while_a_run_goes_on(finished, sessions, tmp_path):
@@ -354,6 +458,16 @@ def test_a_probe_that_was_deleted_from_the_recordings(finished, sessions, tmp_pa
     assert states(config, 'ProbeB') == ALL_DONE
     config = write_config(finished, [str(path) for path in raw][::-1])
     assert states(config, 'ProbeB')['sort'] == 'out of date'
+
+
+def test_a_probe_that_was_deleted_from_one_recording(finished, sessions, tmp_path):
+    """The joined file is the last one with all of it, so a shorter one does not replace it."""
+    raw = [shutil.copytree(path, tmp_path / 'raw' / Path(path).name) for path in sessions]
+    for name in ('ProbeB', 'OneBox-ADC'):
+        shutil.rmtree(next(raw[1].rglob(f'continuous/OneBox-100.{name}')))
+    before = results(finished)
+    assert pipe(write_config(finished, [str(path) for path in raw]), '--probes', 'ProbeB', 'ADC') == 1
+    assert results(finished) == before
 
 
 def test_a_first_copy_asks_nothing(finished, sessions, tmp_path, monkeypatch):

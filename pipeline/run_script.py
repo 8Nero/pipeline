@@ -9,7 +9,7 @@ from loguru import logger
 
 from . import operations
 from .probe import list_probes
-from .status import check_sorts, done_since, is_elsewhere, table
+from .status import check_sorts, done_since, is_elsewhere, not_done_there, table
 from .utils import (STEPS, add_choice, check_gpu, copy_to_remote, has_step, load_config, probe_label, setup_logger,
                     setup_pipeline)
 
@@ -36,8 +36,11 @@ def choose(config: dict, only: list[str] | None = None, probes: list[str] | None
     names = [name for label, name in labels.items() if not probes or label in probes or name in probes]
     there = [name for name in names if is_elsewhere(name, config)] if not probes and config['overwrite'] is not True else []
     if there:
-        logger.info(f"Finished on the server already: {', '.join(map(probe_label, there))}. "
+        logger.info(f"On the server already, so not done here: {', '.join(map(probe_label, there))}. "
                     "To do it again here, use --probes and overwrite: True")
+    for name in there:
+        if missing := [step for step in not_done_there(name, config) if step in steps]:
+            logger.warning(f"But {' and '.join(missing)} of {probe_label(name)} is not done there")
 
     jobs = plan([name for name in names if name not in there], steps)
     if not jobs and not there:

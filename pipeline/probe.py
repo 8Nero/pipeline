@@ -1,5 +1,6 @@
 import gc
 import json
+import os
 import re
 import shutil
 from functools import cache
@@ -90,9 +91,13 @@ def why_unreadable(config: dict) -> str:
             streams_in(path)
     except ValueError as exc:
         return str(exc)
-    except OSError:
-        return away
+    except OSError as exc:
+        return lacks(path, exc) or away
     return ''
+
+def lacks(session_path: str, exc: OSError) -> str:
+    """Which file is missing in a session. Nothing if the session itself cannot be reached."""
+    return f"{'/'.join(Path(exc.filename or '').parts[-2:])} cannot be read" if os.path.isdir(session_path) else ''
 
 def can_read(config: dict) -> bool:
     return not why_unreadable(config)

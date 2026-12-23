@@ -141,9 +141,9 @@ def with_again(config: dict, again: list | None) -> dict:
     return config if again is None else {**config, 'overwrite': again}
 
 def start(number: int, again: list | None = None) -> int:
-    """Put a run at the end of the line again. It goes on where it was. again: as in add(), if this run has no such list yet."""
+    """Put a run at the end of the line again. It goes on where it was. again: as in add(). Without it, what the run had before."""
     run = read_record(file(number, 'json'))
-    run['again'] = again if run.get('again') is None else run['again']
+    run['again'] = run.get('again') if again is None else again
     if alive(number):
         raise ValueError(f"Run {number} is in the line already")
     mark_stopped(run)
