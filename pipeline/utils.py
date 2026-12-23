@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import platform
@@ -281,11 +282,14 @@ def _copy_with_retry(src: Path, dst: Path, retries: int = 3, backoff: float = 2.
 
 
 def patiently(action):
-    """Try again for a second. On Windows a file cannot be replaced or deleted at the moment when someone else reads it."""
+    """Try again for a second. On Windows a file cannot be replaced or deleted at the moment when someone else reads it, and
+    then its folder is not empty."""
     for _ in range(20):
         try:
             return action()
-        except PermissionError:
+        except OSError as exc:
+            if not isinstance(exc, PermissionError) and exc.errno != errno.ENOTEMPTY:
+                raise
             time.sleep(0.05)
     return action()
 

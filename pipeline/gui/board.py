@@ -56,7 +56,7 @@ def colour(run, probe: str) -> str:
     """Every probe has a colour of its own, everywhere on the page."""
     if probe == ADC:
         return '--p:var(--ADC)'
-    letter = probe[-1:] if re.fullmatch(r'Probe[A-D]', probe) else 'ABCD'[run.probes.index(probe):][:1]
+    letter = probe[-1:] if re.fullmatch(r'Probe[A-D]', probe) else 'ABCD'[run.probes.index(probe):][:1] if probe in run.probes else ''
     return f'--p:var(--{letter or "ink"})'
 
 
@@ -69,9 +69,9 @@ def top(page):
                              aria_expanded=str(page.listing).lower())),
                tag('div.back',
                    tag('button', icon(UNDO), on_click=page.undo, disabled=not page.past, aria_label='Undo', title='Undo'),
-                   tag('button', icon(REDO), on_click=page.redo, disabled=not page.future, aria_label='Redo', title='Redo'))
+                   tag('button', icon(REDO), on_click=page.redo, disabled=not page.future, aria_label='Redo', title='Redo'), key='back')
                if run and not run.locked and (page.past or page.future) else None,
-               tag('div.go', *(go(page) if run else [])),
+               tag('div.go', *(go(page) if run else []), key='go'),
                sessions(page) if page.listing else None)
 
 def news(big: str, small: str = '', **more):
@@ -85,8 +85,8 @@ def go(page) -> list:
     if page.asks and page.asks[0] == 'replace':
         names = ', '.join(probe_label(probe) for _, probe in page.asks[1])
         return [news(f'Replace the sort of {names}?', 'It was made from other recordings. Your work in phy goes too'),
-                tag('button.btn', 'Replace', key='replace', on_click=lambda _: page.start(again=page.asks[1])),
-                tag('button.btn.first-choice', 'Keep both', key='both', on_click=page.keep_both),
+                tag('button.btn', 'Replace', key='replace', disabled=not page.ripe, on_click=lambda _: page.start(again=page.asks[1])),
+                tag('button.btn.first-choice', 'Keep both', key='both', disabled=not page.ripe, on_click=page.keep_both),
                 tag('button.x', icon(CLOSE), key='no', on_click=lambda _: page.ask(None), aria_label='Cancel', title='Cancel')]
     if run.problems:
         many = len(run.problems)
@@ -109,6 +109,9 @@ def go(page) -> list:
                   tag('button.btn', 'Cancel', key='go', on_click=page.stop)]
     elif run.stands == 'done':
         shown += [news('All done', ''), tag('button.btn', 'Open folder', key='folder', on_click=page.open_folder)]
+    elif run.stands == 'empty' and (gone := [session.name for session in run.sessions if session.missing]):
+        shown.append(news(f'{", ".join(gone) if len(gone) < len(run.sessions) else "The recordings"} cannot be found',
+                          f'Connect the server{", or leave it out" if len(gone) < len(run.sessions) else ""}'))
     elif run.stands != 'empty':
         if run.stands == 'broken off':
             shown.append(news('Broken off', f'the computer or the program stopped, {run.place["since"][5:16]}'))
@@ -133,7 +136,7 @@ def sessions(page):
                    fields if here else None, key=str(run.path))
     return tag('div.runs', *[one(run) for run in page.runs],
                tag('div.ses', tag('button', tag('span', '+ New session'), on_click=lambda _: page.show(None)), key='new'),
-               tag('label.f', tag('span', 'Folder'), text_field(Path.cwd(), page.set_folder, title='Where the config files are')))
+               tag('label.f', tag('span', 'Folder'), text_field(Path.cwd(), page.set_folder, title='Where the config files are')), key='list')
 
 def new_session(page):
     """Recordings that are in no config yet, by day. One click makes a session of them."""
@@ -198,8 +201,8 @@ def board(page):
     time = tag('div.time', *[recording(page, i, rows) for i in range(len(run.sessions))], style=f'--m:{len(run.sessions)}')
     joint = tag('div.joint', tag('div.hd', plus(page)),
                 *[band([], probe, style, kind, '.off' if probe in run.off else '') for probe, style, kind in rows])
-    pipes = tag('div.pipes', tag('div.hd', *[step_header(page, step) for step in STEPS]),
-                *[band([cell(page, step, probe) for step in STEPS], probe, style, kind) for probe, style, kind in rows])
+    pipes = tag('div.pipes', tag('div.hd', tag('b.who', ''), *[step_header(page, step) for step in STEPS]),
+                *[band([tag('b.who', probe_label(probe)), *[cell(page, step, probe) for step in STEPS]], probe, style, kind) for probe, style, kind in rows])
     return tag('section.board', names, time, joint, pipes, style=f'--n:{len(rows)}', aria_label='Recordings and steps of every probe')
 
 def name(page, probe: str) -> list:
@@ -220,7 +223,7 @@ def recording(page, i: int, rows: list):
     lit = moment is not None and moment[0] == i
     head = tag(f'button.rh{".lit" if lit else ""}', session.name,
                tag('small', duration(session.seconds / 60) if session.seconds else 'not found' if session.missing else '…'),
-               title=session.path, on_click=lambda _: page.open_moment(session.path, seconds / 2))
+               title=session.missing or session.path, on_click=lambda _: page.open_moment(session.path, seconds / 2))
     plots = []
     for probe, style, kind in rows:
         content, look, scale = plot(page, probe, i)
@@ -302,7 +305,7 @@ def step_header(page, step: str):
     """The name of a step and how long it takes, for all probes together."""
     run, picked = page.run, page.open['step']
     minutes = [job.minutes for (one, _), job in run.jobs.items() if one == step and job.minutes is not None]
-    off = '' if any(one == step for one, _ in run.jobs) else '.off'
+    off = '' if any(one == step for one, _ in run.jobs) or run.stands == 'empty' else '.off'
     says = 'off' if off else brief(sum(minutes)) if minutes else ''
     return tag(f'button.sh{off}{".lit" if picked and picked[0] == step else ""}', step.capitalize(), tag('small', says),
                key=step, on_click=lambda _: page.open_step(step))

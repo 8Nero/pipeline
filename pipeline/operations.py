@@ -12,7 +12,7 @@ The ADC has no sort and no align. Each job also keeps a status file, see status.
 """
 from .probe import Probe, is_joined, plot_sync_drift, same_data, to_adc_time
 from .sort import FAILED, is_sorted, kilosort_fs
-from .status import is_replaced, left_out, operation, sort_results
+from .status import is_replaced, left_out, operation, sort_results, status_file
 from .utils import ADC, copy_to_remote, format_unit, patiently, timed
 from .decimation import decimate, is_decimated
 
@@ -146,6 +146,7 @@ def sort(name: str, config: dict) -> None:
         raise RuntimeError(f"Kilosort failed: {why} (see {log_file})")
     for results_dir in sort_results(name, config):
         (results_dir / 'params.old').unlink(missing_ok=True)
+    status_file('sort', name, config).with_suffix('.old').unlink(missing_ok=True)
 
 @operation
 def align(name: str, config: dict) -> None:

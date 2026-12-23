@@ -61,6 +61,7 @@ The page shows a run on one board: the recordings from left to right, a row for 
 - **A new session:** the page lists the recordings that are in no config yet. Pick them, and it writes the config.
 - **Changes** go into the config file at once, and you can undo them. Your comments in the file stay.
 - **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.
+- **A sort is only replaced after you say so.** With *Keep both*, the new run gets a name and a config of its own, such as `monday_run2`. The page does not look at `overwrite` in the config.
 - Only the computer itself can open the page. For a workstation, use remote desktop.
 
 ### In the Terminal
@@ -140,7 +141,7 @@ Change the config and run it again. With the same `run_name`:
 | `target_fs` | makes only the EEG again |
 | `per_shank` | sorts again and keeps the other sort next to it |
 
-If the sort that should replace an old one fails early, the old one is still there: rename `kilosort/params.old` to `params.py`.
+If the sort that should replace an old one fails early, the old one is still there. Rename both of these back: `kilosort/params.old` to `params.py`, and `status/sort.old` to `sort.json`.
 
 ### On Several Workstations
 

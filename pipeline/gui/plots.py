@@ -4,7 +4,6 @@ Everything goes across the page in seconds of the ADC, with all recordings joine
 time, and closed at once: on Windows, the pipeline cannot replace a file that is still open here.
 """
 import json
-import re
 import shutil
 import struct
 import zlib
@@ -49,8 +48,10 @@ def thin(points: np.ndarray, most: int = 400) -> np.ndarray:
 
 def round_up(value: float) -> float:
     """The next round number, for a scale."""
-    size = 10 ** np.floor(np.log10(value)) if value > 0 else 1.0
-    return float(next(n * size for n in (1, 1.5, 2, 3, 5, 7, 10) if n * size >= value))
+    if not 0 < value < np.inf:
+        return 1.0
+    size = 10 ** np.floor(np.log10(value))
+    return float(next(n * size for n in (1, 1.5, 2, 3, 5, 7, 10) if n * size >= value * (1 - 1e-9)))
 
 
 # ── Recordings ────────────────────────────────────────────────
@@ -238,7 +239,7 @@ def probe_map(probe: dict, units: list[dict] = ()) -> dict:
     for unit in units:
         across = np.interp(unit['x'], *middle[unit['shank']])
         drawn[unit['good']].append(circle(across, height(unit['y']), 3.4 if unit['good'] else 2.2))
-    step = next(n for n in (50, 100, 250, 500, 1000, 2500, 5000) if (rows[-1] - rows[0]) / n <= 4)
+    step = next(n for n in (50, 100, 250, 500, 1000, 2500, 5000, 10000) if (rows[-1] - rows[0]) / n <= 4)
     marks = np.arange(np.ceil(rows[0] / step), rows[-1] // step + 1) * step
     return {'shanks': ''.join(f'M{k * 64} 4h48v{base}l-24 18l-24-18z' for k in range(tips)), 'contacts': ''.join(contacts),
             'thick': round(float(thick), 2), 'good': ''.join(drawn[True]), 'others': ''.join(drawn[False]),
@@ -279,7 +280,7 @@ def raw_periods(sessions: list, name: str = ADC) -> np.ndarray:
         length = last - first + step
         rows.append((number, offset, offset + length))
         offset += length
-    return np.array(rows)
+    return np.array(rows, float).reshape(-1, 3)
 
 def raw_place(sessions: list, moment: float) -> tuple[Path, float]:
     """The recording in which a moment is, and when this recording starts."""
@@ -290,7 +291,9 @@ def raw_place(sessions: list, moment: float) -> tuple[Path, float]:
 def raw_pulses(recording: Path, name: str) -> tuple[np.ndarray, np.ndarray]:
     """All sync pulses of a probe or the ADC in one recording: seconds since its start, and whether the line goes up."""
     found = stream(recording, name)
-    folder = next((recording / 'events' / found.folder.name).glob('TTL*'))
+    folder = next((recording / 'events' / found.folder.name).glob('TTL*'), None)
+    if folder is None:
+        return np.empty(0), np.empty(0, bool)
     times = np.load(folder / 'timestamps.npy') - first_and_last(found.folder, found.samples)[0]
     return times, np.load(folder / 'states.npy') > 0
 
@@ -317,7 +320,8 @@ def sync_line(sessions: list, name: str, moment: float, width: float, sync_map: 
         periods = raw_periods(sessions)
         missed = misses(sync_map, periods)[i]
         times = on_adc(times + raw_periods(sessions, name)[i, 1], by_recording(sync_map, periods)[i], missed)
-        miss = float(missed[np.abs(missed[:, 0] - moment).argmin(), 1]) if len(missed) else None
+        here = missed[np.abs(missed[:, 0] - moment) < 1e-3, 1]
+        miss = float(here[0]) if len(here) else None
     across = moment - width / 2, moment + width / 2
     first, last = np.searchsorted(times, across)
     before = high[first - 1] if first else not high[0] if len(high) else False
@@ -360,4 +364,4 @@ def sizes(folder: Path) -> dict[str, int]:
 
 def free(folder: Path) -> int:
     """Bytes that are free where this folder is, or will be."""
-    return shutil.disk_usage(next(place for place in (folder, *folder.parents) if place.exists())).free
+    return shutil.disk_usage(next((place for place in (folder, *folder.parents) if place.exists()), folder)).free

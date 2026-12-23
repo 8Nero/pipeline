@@ -47,6 +47,33 @@ def test_many_recordings_in_a_session(tmp_path):
     lengths = [stream.samples for stream in same(tmp_path / 'session')['ProbeA']]
     assert len(lengths) == 3 and lengths == sorted(lengths)
 
+def test_the_second_experiment_has_settings_of_its_own(tmp_path):
+    """And the first one was deleted. Two of them cannot be read together."""
+    write_session(tmp_path, seconds=1.0)
+    node = tmp_path / 'Record Node 101'
+    text = (node / 'settings.xml').read_text()
+    shutil.copytree(node / 'experiment1', node / 'experiment2')
+    (node / 'settings_2.xml').write_text(text)
+    with pytest.raises(ValueError, match='more than one experiment'):
+        streams_in(str(tmp_path))
+    shutil.rmtree(node / 'experiment1')
+    (node / 'settings.xml').write_text(text.replace('electrode0="0"', 'electrode0="5"'))
+    streams_in.cache_clear()
+    assert set(same(tmp_path)) == {'OneBox-ADC', 'ProbeA', 'ProbeB'}
+
+def test_a_probe_whose_folder_was_deleted(tmp_path):
+    write_session(tmp_path, seconds=1.0)
+    shutil.rmtree(next(tmp_path.rglob('continuous/OneBox-100.ProbeB')))
+    assert set(same(tmp_path)) == {'OneBox-ADC', 'ProbeA'}
+
+def test_a_session_that_goes_away(tmp_path):
+    """What was read before is remembered, but does not count as reachable."""
+    write_session(tmp_path / 'one', seconds=1.0)
+    config = {'session_paths': [str(tmp_path / 'one')]}
+    assert can_read(config)
+    (tmp_path / 'one').rename(tmp_path / 'away')
+    assert not can_read(config)
+
 def test_a_second_record_node_has_the_same_again(tmp_path):
     write_session(tmp_path, seconds=1.0)
     shutil.copytree(tmp_path / 'Record Node 101', tmp_path / 'Record Node 102')

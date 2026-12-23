@@ -1,6 +1,7 @@
 import gc
 import json
 import re
+import shutil
 from functools import cache
 from pathlib import Path
 from typing import NamedTuple
@@ -37,14 +38,19 @@ def streams_in(session_path: str) -> dict[str, list[Stream]]:
     """The probes and the ADC in one OpenEphys session, each with its recordings. Quick, also if the session is on a server:
     it only reads structure.oebin and the size of the files, and leaves nothing open."""
     numbers = lambda file: [[int(n) for n in re.findall(r'\d+', part)] for part in file.parts[-4:-1]]
-    streams = {}
-    for file in sorted(Path(session_path).glob('Record Node*/experiment*/recording*/structure.oebin'), key=numbers):
+    streams, files = {}, sorted(Path(session_path).glob('Record Node*/experiment*/recording*/structure.oebin'), key=numbers)
+    if len({file.parts[-3] for file in files}) > 1:
+        raise ValueError(f"{Path(session_path).name} holds more than one experiment, because the acquisition was stopped in between. "
+                         "Only one can be read")
+    for file in files:
         try:
             found = json.loads(file.read_text(encoding='utf-8'))['continuous']
         except ValueError:
             raise ValueError(f"{file} cannot be read. Maybe the session is still being uploaded") from None
         for about in found:
             folder = file.parent / 'continuous' / about['folder_name'].strip('/')
+            if not folder.is_dir():     # someone has deleted this probe
+                continue
             channels = [channel for channel in about['channels'] if 'SYNC' not in channel['channel_name']]
             stream = Stream(folder, (folder / 'continuous.dat').stat().st_size // 2 // len(about['channels']),
                             float(about['sample_rate']), channels, len(about['channels']))
@@ -77,7 +83,7 @@ def list_probes(config: dict) -> list[str]:
 def can_read(config: dict) -> bool:
     """Whether all sessions can be reached from here, and are complete."""
     try:
-        return all(streams_in(path) for path in config['session_paths'])
+        return all(Path(path).exists() and streams_in(path) for path in config['session_paths'])    # streams_in remembers
     except (OSError, ValueError):
         return False
 
@@ -116,7 +122,9 @@ def same_data(concat_dir: Path, name: str, config: dict) -> bool:
 
 def get_layout(session_path: str, name: str):
     """Where the contacts of a probe are, as a Probe of probeinterface."""
-    return read_openephys(streams_in(session_path)[name][0].folder.parents[3] / 'settings.xml', stream_name=name)
+    experiment = streams_in(session_path)[name][0].folder.parents[2]
+    number = experiment.name.removeprefix('experiment')
+    return read_openephys(experiment.parent / ('settings.xml' if number == '1' else f'settings_{number}.xml'), stream_name=name)
 
 class Probe:
     """Probe with multi-session recordings and synchronization events."""
@@ -128,6 +136,7 @@ class Probe:
         self.recordings         = []
         self.intervals          = {'timestamp': [], 'sample_number': []}
         self.events             = []
+        self.sources            = []       # the session that each of them is from
     
     @timed
     def load_sessions(self, session_paths: str | list[str]):
@@ -169,6 +178,7 @@ class Probe:
                     else:
                         logger.warning(f"No sync pulses in segment {i}")
                     self.events.append(event_df)
+                    self.sources.append(Path(session_path).name)
 
             if not self.recordings:
                 raise ValueError(f"No recordings of {probe_label(self.name)}")
@@ -177,9 +187,9 @@ class Probe:
 
     def check_pulses(self) -> None:
         """Stop if a recording has no sync pulses, for example because a cable was loose."""
-        silent = [str(i) for i, event in enumerate(self.events) if event.empty]
+        silent = dict.fromkeys(name for name, event in zip(self.sources, self.events) if event.empty)
         if silent:
-            raise ValueError(f"No sync pulses from {probe_label(self.name)} in recording {', '.join(silent)}")
+            raise ValueError(f"No sync pulses from {probe_label(self.name)} in {', '.join(silent)}")
 
     @timed
     def build_global_references(self, mode: str = 'timestamp') -> np.ndarray:
@@ -283,7 +293,7 @@ class Probe:
         if len(self.recordings) == 0:
             raise ValueError("No sessions to concatenate.")
         gc.collect()        # closes the old file if this process has read it. Windows cannot replace an open file
-        patiently(lambda: (Path(output_dir) / 'traces_cached_seg0.raw').unlink(missing_ok=True))
+        patiently(lambda: Path(output_dir).exists() and shutil.rmtree(output_dir))
 
         rec = si.concatenate_recordings(self.recordings)
         log_rec(rec)

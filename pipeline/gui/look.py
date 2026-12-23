@@ -9,11 +9,13 @@ import numpy as np
 from .. import runner
 from ..probe import get_layout, is_joined, streams_in
 from ..sort import kilosort_fs
-from ..status import KEPT, has_results, left_out, sort_results, standings, status_file
+from ..status import KEPT, left_out, old_sorts, phy_caches, sort_results, server_answers, standings, status_file, where
 from ..utils import ADC, files_in, probe_label, read_record
 from . import configs, plots, progress
 
 LARGE = 1000        # µs. A pulse that lands farther away than this is not noise, some pulses must be missing
+SILENT = 10         # s. Pulses that end so long before those of the ADC were cut off, for example by a loose cable
+APART = 1           # s. All streams of a recording start together, so pulses that are farther apart belong to different chirps
 
 
 @dataclass
@@ -21,7 +23,7 @@ class Session:
     """One recording session of Open Ephys."""
     path: str
     name: str                       # a short one for the page
-    missing: bool = False
+    missing: str = ''               # why it cannot be read
     inputs: int = 0                 # of the ADC
     seconds: float | None = None    # how long, by the clock of the ADC
     start: float = 0                # where it begins when all are joined
@@ -58,6 +60,9 @@ class Run:
     sessions: list = field(default_factory=list)
     jobs: dict = field(default_factory=dict)        # {(step, probe): Job}
     problems: list = field(default_factory=list)    # (step, probe, what it is)
+    before: list = field(default_factory=list)      # how long jobs of all runs took
+    old_sorts: list = field(default_factory=list)   # probes whose sort is from other recordings and in the way
+    server: bool = True             # whether the folder for the copies can be reached
     minutes: float | None = None    # until all is done
     loses: float = 0                # minutes of work that a stop throws away
 
@@ -95,8 +100,8 @@ def read_sessions(paths: list[str]) -> tuple[list[Session], list[str]]:
             main = ADC if ADC in streams else next(iter(streams))
             session.seconds = float(plots.raw_periods([path], main)[-1, 2])
             session.inputs = len(streams[ADC][0].channels) if ADC in streams else 0
-        except (OSError, ValueError, LookupError):
-            session.missing = True
+        except (OSError, ValueError, LookupError) as exc:
+            session.missing = str(exc) if isinstance(exc, ValueError) else 'This recording cannot be found.'
         else:
             probes += [name for name in streams if name not in probes]
             session.hours = hours(path, session.seconds)
@@ -116,13 +121,13 @@ def hours(path: str, seconds: float) -> str:
 
 def new_recordings(folders: list[str], known: set[str]) -> list[tuple[str, list[Session]]]:
     """The sessions in these folders, or one folder deeper, that are in no config yet. By day, the latest first."""
-    found = {}
+    found, known = {}, {Path(path) for path in known}
     for folder in map(Path, folders):
         paths = configs.sessions_in(folder)
         if not paths and folder.is_dir():
             paths = [path for deeper in sorted(folder.iterdir()) if deeper.is_dir() for path in configs.sessions_in(deeper)]
         for path in paths:
-            if str(path) not in known:
+            if path not in known:
                 found.setdefault(configs.day_of(path) or path.name, []).append(str(path))
     latest = sorted(found, reverse=True)[:12]
     return [(day, read_sessions(sorted(found[day], key=lambda path: configs.time_of(path)))[0]) for day in latest]
@@ -156,36 +161,47 @@ def look(path: Path, line: list[dict]) -> Run:
     run.sessions, run.probes = read_sessions(config['session_paths'])
     run.off = set(config.get('probe_filter') or [])
 
-    found = standings(config)
+    found, run.server = standings(config), server_answers(config)
     run.probes += [name for _, name in found if name not in run.probes]
     run.probes = sorted(dict.fromkeys(run.probes), key=lambda name: name == ADC)
     for (step, probe), (state, why, record) in found.items():
         if probe not in run.off:
             run.jobs[step, probe] = finish(Job(state, why, record), step, probe, run)
 
-    run.ahead = [other['name'] for other in line if active and other['number'] < place['number']
-                 and other['state'] in ('waiting', 'running')]
-    states = {job.state for job in run.jobs.values()}
-    if place.get('state') in ('waiting', 'running', 'broken off'):
-        run.stands = place['state']
-    elif run.jobs:
-        run.stands = 'done' if states == {'done'} else 'ready' if states == {''} else 'partly'
+    stand(run, line)
     run.problems = [(step, probe, f'{probe_label(probe)} {step}: {job.why.splitlines()[0] if job.state == "failed" else job.note}')
                     for (step, probe), job in run.jobs.items() if job.state == 'failed' or job.wrong]
+    if not active and not any(session.missing for session in run.sessions):
+        out_of_date = {probe for (step, probe), job in run.jobs.items() if step == 'sort' and job.state == 'out of date'}
+        run.old_sorts = sorted(out_of_date.union(*[old_sorts(step, probe, config) for step, probe in run.jobs]))
+    run.before = progress.earlier([*config['local_output'].parent.glob('*')])
     set_times(run)
     return run
 
+def stand(run: Run, line: list[dict]) -> None:
+    """How the run as a whole stands: what the line says, or else its jobs."""
+    run.place = in_line(run.config['local_output'], line)
+    word, states = run.place.get('state'), {job.state for job in run.jobs.values()}
+    run.ahead = [other['name'] for other in line if word in ('waiting', 'running') and other['number'] < run.place['number']
+                 and other['state'] in ('waiting', 'running')]
+    if word in ('waiting', 'running', 'broken off'):
+        run.stands = word
+    elif run.jobs:
+        run.stands = 'done' if states == {'done'} else 'ready' if states == {''} else 'partly'
+
+SORTED = .02        # how large a sort is, as a part of the joined file
 SHORT = ['Drift', 'Detect', 'Cluster', 'Extract', 'Cluster', 'Save']        # the phases of a sort, for its cell
 
 def set_times(run: Run) -> None:
     """How far the running jobs are, how long every job takes, and when all is done."""
-    config, active = run.config, run.stands in ('waiting', 'running')
+    active = run.stands in ('waiting', 'running')
+    config = runner.with_again(run.config, run.place.get('again') if active else [])
     printed, now = runner.file(run.place['number'], 'log') if active else None, datetime.now().astimezone()
-    before, usual, seen = progress.earlier([config['local_output'].parent]), {}, {}
+    usual, seen = {}, {}
     run.loses = 0
     for (step, probe), job in run.jobs.items():
         took = job.record.get('seconds') if job.state == 'done' else None
-        usual[step, probe] = seconds = progress.takes(step, probe, config, before)
+        usual[step, probe] = seconds = progress.takes(step, probe, config, run.before)
         seconds = seconds if took is None else took
         job.minutes = None if seconds is None else seconds / 60
         if job.state != 'running':
@@ -229,9 +245,9 @@ def finish(job: Job, step: str, probe: str, run: Run) -> Job:
         if job.state not in ('done', 'out of date'):
             pass
         elif step == 'sync' and probe != ADC:
-            most = sync_errors(run.config, probe)['most']
-            job.shows, job.wrong = micro(most), most > LARGE
-            job.note = f'some pulses land {job.shows} away from the ADC, so some must be missing' if job.wrong else ''
+            seen = sync_errors(run, probe, job)
+            job.shows, job.note = seen['off'], seen['fault']
+            job.wrong = bool(job.note)
         elif step == 'sort':
             job.shows = f'{sum(unit["good"] for unit in units(run.config, probe))} good'
     except Exception as exc:        # one broken file must not hide everything else
@@ -240,6 +256,8 @@ def finish(job: Job, step: str, probe: str, run: Run) -> Job:
 
 def micro(value: float) -> str:
     """57 µs, 1.2 ms or 3.4 s"""
+    if value < .05:     # a pulse at which the clock is corrected exactly, the rest is rounding
+        return '0 µs'
     size, unit = (value, 'µs') if value < 1000 else (value / 1e3, 'ms') if value < 1e6 else (value / 1e6, 's')
     return f'{size:.3g} {unit}' if size < 100 else f'{size:.0f} {unit}'
 
@@ -260,27 +278,41 @@ def kept(files):
     return around
 
 def _sync_files(config, probe):
-    folder = config['local_output']
-    return folder / probe / 'sync_map.npy', folder / ADC / 'periods_samples.npy', folder / ADC / 'periods_timestamps.npy'
+    return [where(name, config)['local_output'] / name / 'sync_map.npy' for name in (probe, ADC)]
 
 def _sort_files(config, probe):
-    return [folder / name for folder in sort_results(probe, config)
+    return [folder / name for folder in sort_results(probe, where(probe, config))
             for name in ('spike_times.npy', 'spike_clusters.npy', 'cluster_group.tsv', 'cluster_KSLabel.tsv')]
 
-@kept(_sync_files)
-def sync_errors(config: dict, probe: str) -> dict:
+def sync_errors(run: Run, probe: str, job: Job | None = None) -> dict:
     """How the clock of a probe runs, and how far its pulses land from those of the ADC."""
-    folder = config['local_output']
-    sync_map = np.load(folder / probe / 'sync_map.npy')
-    periods = np.load(folder / ADC / 'periods_timestamps.npy')
-    periods = np.column_stack([np.arange(len(periods)), periods])
-    misses = plots.misses(sync_map, periods)
-    return {'pulses': len(sync_map), 'most': plots.largest(misses), 'misses': misses, 'drift': plots.drift(sync_map, periods),
-            'periods': periods, 'map': sync_map}
+    names, periods, same = by_session(run, probe, job)
+    return {'names': names, 'periods': periods, **_errors(run.config, probe, tuple(map(tuple, periods)), same)}
+
+@kept(_sync_files)
+def _errors(config: dict, probe: str, periods: tuple, same: bool) -> dict:
+    """same: whether the sync of the ADC is about the same recordings."""
+    ours, adc = _sync_files(config, probe)
+    sync_map, periods, silent = np.load(ours), np.array(periods), 0
+    misses, pieces = plots.misses(sync_map, periods), plots.by_recording(sync_map, periods)
+    if same:
+        pairs = zip(pieces, plots.by_recording(np.load(adc), periods))
+        silent = max((theirs[-1, 1] - mine[-1, 1] for mine, theirs in pairs if len(mine) and len(theirs)), default=0)
+    starts = [np.median(piece[:, 0] - piece[:, 1]) for piece in pieces if len(piece)]
+    apart, most = float(np.abs(np.diff([0, *starts])).max(initial=0)), plots.largest(misses)
+    off = micro(apart * 1e6 if apart > APART else most)
+    fault = f'some pulses land {off} away from the ADC, so some must be missing' if most > LARGE else \
+        f'in one recording, the pulses are paired with those of the ADC about {apart:.0f} s away' if apart > APART else \
+        f'the pulses of a recording stop {silent:.0f} s before those of the ADC' if silent > SILENT else ''
+    return {'pulses': len(sync_map), 'off': off, 'fault': fault, 'misses': misses, 'drift': plots.drift(sync_map, periods),
+            'map': sync_map}
 
 @kept(_sort_files)
 def units(config: dict, probe: str) -> list[dict]:
-    return plots.units([folder for folder in sort_results(probe, config) if (folder / 'spike_clusters.npy').exists()])
+    found = [folder for folder in sort_results(probe, where(probe, config)) if (folder / 'spike_clusters.npy').exists()]
+    if not found:
+        raise FileNotFoundError(f'no results of a sort of {probe}')
+    return plots.units(found)
 
 
 # ── What the plots and panels show ────────────────────────────
@@ -296,50 +328,70 @@ def used(run: Run) -> list[str]:
     """The probes that take part, without the ADC."""
     return [probe for probe in run.probes if probe != ADC and probe not in run.off]
 
-def recorded(run: Run, step: str, probe: str) -> list[tuple[str, int | None]]:
-    """The names of the sessions that a result was made from, and their samples. A run without status files: those of the config."""
-    job = run.jobs.get((step, probe))
-    return (job and job.record.get('recordings')) or [(PureWindowsPath(session.path).name, None) for session in run.sessions]
+def recorded(run: Run, step: str, probe: str, job: Job | None = None) -> list[tuple[str, int | None]]:
+    """The names of the sessions that a result was made from, and their samples. A run without status files: those of the config,
+    or nothing if the result was made from others, because nobody knows from which."""
+    job = job or run.jobs.get((step, probe)) or Job()
+    unknown = [] if job.state == 'out of date' else [(PureWindowsPath(session.path).name, None) for session in run.sessions]
+    return job.record.get('recordings') or unknown
 
 def place_of(run: Run, names: list[str]) -> list[int | None]:
-    """For every recording on the board, where it is in a list of names."""
+    """For every recording on the board, where it is in a list of names. Two can have the same name, then their order counts."""
     here = [PureWindowsPath(session.path).name for session in run.sessions]
-    return [names.index(name) if name in names else None for name in here]
+    numbered = lambda names: [(name, names[:i].count(name)) for i, name in enumerate(names)]
+    places = {name: i for i, name in enumerate(numbered(names))}
+    return [places.get(name) for name in numbered(here)]
 
-def by_session(run: Run) -> tuple[list[str], np.ndarray]:
-    """The sessions that the sync was made from, and all their recordings as in plots.periods()."""
-    names, lengths = zip(*recorded(run, 'sync', ADC))
-    folder = run.config['local_output'] / ADC
-    if None not in lengths:
-        return list(names), plots.periods(folder, list(lengths))
-    times = np.load(folder / 'periods_timestamps.npy')
-    counts = [len(plots.raw_recordings([session.path])) for session in run.sessions]
-    return list(names), np.column_stack([np.repeat(np.arange(len(counts)), counts), times])
+def by_session(run: Run, probe: str, job: Job | None = None) -> tuple[list[str], np.ndarray, bool]:
+    """The sessions that the sync of a probe was made from, all their recordings as in plots.periods(), and whether the ADC was
+    synced for the same ones."""
+    names = [name for name, _ in recorded(run, 'sync', probe, job)]
+    folder = where(ADC, run.config)['local_output'] / ADC
+    record = (run.jobs.get(('sync', ADC)) or Job()).record or read_record(status_file('sync', ADC, where(ADC, run.config)))
+    adc = record.get('recordings') or []
+    if (folder / 'periods_timestamps.npy').exists() and (not adc or [name for name, _ in adc] == names):
+        if adc:
+            return names, plots.periods(folder, [length for _, length in adc]), True
+        times = np.load(folder / 'periods_timestamps.npy')
+        counts = [1 if session.missing else len(plots.raw_recordings([session.path])) for session in run.sessions] if names else []
+        if sum(counts) != len(times):
+            names, counts = [], [1] * len(times)
+        return names, np.column_stack([np.repeat(np.arange(len(counts)), counts), times]), True
+    paths = {place: session.path for session, place in zip(run.sessions, place_of(run, names)) if not session.missing}
+    if not names or len({*range(len(names))} & paths.keys()) < len(names):
+        raise FileNotFoundError("a recording is missing")
+    return names, plots.raw_periods([paths[place] for place in range(len(names))]), False
 
 @asked
 def strips(run: Run, kind: str) -> dict:
     """The left half of the board: for every probe and recording a path or a picture. kind: sync, sort or align.
     Until a probe has this plot, its row keeps the clock drift."""
-    synced = [probe for probe in used(run) if plots_ready(run, 'sync', probe)]
-    if not synced:
-        return {'top': None, 'rows': {}, 'own': []}
-    names, periods = by_session(run)
-    where = place_of(run, names)
-    drift = {probe: sync_errors(run.config, probe)['drift'] for probe in synced}
-    top = plots.round_up(max(plots.largest(pieces) for pieces in drift.values()))
+    synced = {}
+    for probe in used(run):
+        try:
+            if plots_ready(run, 'sync', probe):
+                synced[probe] = sync_errors(run, probe)
+        except (OSError, ValueError, LookupError):      # the cell says that it cannot be read, and the others have their plot
+            pass
+    top = plots.round_up(max(plots.largest(seen['drift']) for seen in synced.values())) if synced else None
     rows, own = {}, []
-    for probe in synced:
+    for probe in used(run):
         if kind == 'sort' and (cloud := plots_ready(run, 'sort', probe) and clouds(run, probe)):
             rows[probe] = cloud
+        elif probe not in synced:
+            continue
         elif kind == 'align' and plots_ready(run, 'align', probe):
-            worst = [np.minimum(plots.worst(piece), [np.inf, 100]) for piece in sync_errors(run.config, probe)['misses']]
-            drawn = plots.by_session(plots.dots, worst, periods, (0, 100))
-            rows[probe] = [i is not None and {'dots': drawn[i], 'low': 0, 'top': 100, 'unit': 'µs'} for i in where]
+            worst = [np.minimum(plots.worst(piece), [np.inf, 100]) for piece in synced[probe]['misses']]
+            drawn = plots.by_session(plots.dots, worst, synced[probe]['periods'], (0, 100))
+            rows[probe] = [i is not None and {'dots': drawn[i], 'low': 0, 'top': 100, 'unit': 'µs'}
+                           for i in place_of(run, synced[probe]['names'])]
         else:
-            drawn = plots.by_session(plots.line, [plots.thin(piece) for piece in drift[probe]], periods, (-top, top))
-            rows[probe] = [i is not None and {'line': drawn[i], 'low': -top, 'top': top, 'unit': 'ms'} for i in where]
+            pieces = [plots.thin(piece) for piece in synced[probe]['drift']]
+            drawn = plots.by_session(plots.line, pieces, synced[probe]['periods'], (-top, top))
+            rows[probe] = [i is not None and {'line': drawn[i], 'low': -top, 'top': top, 'unit': 'ms'}
+                           for i in place_of(run, synced[probe]['names'])]
             own += [probe] * (kind != 'sync')
-    return {'top': top, 'rows': rows, 'own': own}
+    return {'top': top or bool(rows), 'rows': rows, 'own': own}
 
 def plots_ready(run: Run, step: str, probe: str) -> bool:
     job = run.jobs.get((step, probe))
@@ -349,7 +401,7 @@ PICTURES = {}       # {name: PNG}, for the address /spikes/<name>.png
 
 @kept(_sort_files)
 def _cloud(config: dict, probe: str, samples: int) -> str:
-    folders = [folder for folder in sort_results(probe, config) if (folder / 'spike_times.npy').exists()]
+    folders = [folder for folder in sort_results(probe, where(probe, config)) if (folder / 'spike_times.npy').exists()]
     picture = plots.cloud(folders, samples)
     name = f'{probe}-{abs(hash(picture)):x}'
     PICTURES[name] = picture
@@ -357,11 +409,14 @@ def _cloud(config: dict, probe: str, samples: int) -> str:
 
 def clouds(run: Run, probe: str) -> list:
     """All spikes of a probe in one picture, and which part of it belongs to each recording."""
-    names, lengths = zip(*recorded(run, 'sort', probe))
+    made = recorded(run, 'sort', probe)
+    names, lengths = [name for name, _ in made], [length for _, length in made]
     if None in lengths:
         lengths = [session.seconds or 0 for session in run.sessions]
-        folder = next(iter(sort_results(probe, run.config)))
+        folder = next(iter(sort_results(probe, where(probe, run.config))))
         lengths = [int(seconds * kilosort_fs(folder)) for seconds in lengths]
+    if not lengths or 0 in lengths:         # nobody knows which spikes belong to which recording
+        return []
     total, starts = sum(lengths), np.cumsum([0, *lengths])
     try:
         picture = _cloud(run.config, probe, total)
@@ -376,7 +431,7 @@ def clouds(run: Run, probe: str) -> list:
 @asked
 def probe(run: Run, name: str) -> dict:
     """The contacts of a probe and, once it is sorted, its units."""
-    concat = run.config['local_output'] / name / 'concat'
+    concat = where(name, run.config)['local_output'] / name / 'concat'
     if (concat / 'probe.json').exists():
         made = plots.read_probe(concat)
     else:
@@ -396,7 +451,9 @@ def inputs(run: Run, path: str, at: float) -> dict | None:
     if not (session := run.session(path)):
         return None
     if session.missing:
-        return {'why': 'This recording cannot be found.'}
+        return {'why': session.missing}
+    if not session.inputs:
+        return {'why': 'The ADC is not in this recording.'}
     place, start = plots.raw_place([path], at)
     window = at - start - 2, at - start + 2
     seconds, volts = plots.raw_inputs(place, *window)
@@ -408,7 +465,9 @@ def moment(run: Run, path: str, at: float, zoom: float) -> dict | None:
     if not (session := run.session(path)):
         return None
     if session.missing:
-        return {'why': 'This recording cannot be found.'}
+        return {'why': session.missing}
+    if not session.inputs:
+        return {'why': 'The ADC is not in this recording.'}
     place, start = plots.raw_place([session.path], at)
     times = plots.raw_pulses(place, ADC)[0] + start
     if not len(times):
@@ -426,14 +485,20 @@ def lane(run: Run, probe: str, session: Session, place: Path, at: float, zoom: f
         return '', 'not recorded', False
     if not len(plots.raw_pulses(place, probe)[0]):
         return '', 'no pulses', True
-    paths = {PureWindowsPath(one.path).name: one.path for one in run.sessions}
-    synced = [paths.get(name) for name, _ in recorded(run, 'sync', probe)]     # in the order of that time
+    names = [name for name, _ in recorded(run, 'sync', probe)]
+    paths = {place: one.path for one, place in zip(run.sessions, place_of(run, names)) if not one.missing}
+    synced = [paths.get(place) for place in range(len(names))]      # in the order of that time
     if not plots_ready(run, 'sync', probe) or None in synced or session.path not in synced:
-        return plots.sync_line([session.path], probe, at, zoom)[0], 'not synced', False
+        word = 'not compared' if None in synced else 'not synced'       # another recording was left out, or cannot be reached
+        return plots.sync_line([session.path], probe, at, zoom)[0], word, False
     periods = plots.raw_periods(synced)
     start = periods[periods[:, 0] == synced.index(session.path)][0, 1]
-    drawn, off = plots.sync_line(synced, probe, start + at, zoom, sync_errors(run.config, probe)['map'])
-    return drawn, '' if off is None else f'{"−" if off < 0 else "+"}{micro(abs(off))}', off is not None and abs(off) > LARGE
+    sync_map = sync_errors(run, probe)['map']
+    drawn, off = plots.sync_line(synced, probe, start + at, zoom, sync_map)
+    if np.abs(sync_map[:, 1] - start - at).min() > 1e-3:
+        return drawn, 'no pulse', True
+    sign = '' if off is None or abs(off) < .05 else '−' if off < 0 else '+'
+    return drawn, '' if off is None else sign + micro(abs(off)), off is not None and abs(off) > LARGE
 
 @asked
 def sync(run: Run) -> dict:
@@ -441,19 +506,22 @@ def sync(run: Run) -> dict:
     rows = []
     for name in used(run):
         if plots_ready(run, 'sync', name):
-            seen = sync_errors(run.config, name)
-            rows.append((name, seen['pulses'], micro(seen['most']), seen['most'] > LARGE))
+            seen = sync_errors(run, name)
+            rows.append((name, seen['pulses'], seen['off'], bool(seen['fault'])))
     return {'rows': rows}
 
 @asked
 def files(run: Run, name: str) -> list:
     """What a join wrote."""
-    folder, found = run.config['local_output'] / name, []
+    folder, found = where(name, run.config)['local_output'] / name, []
     if is_joined(folder / 'concat'):
         found.append(('concat', sum(file.stat().st_size for file in files_in(folder / 'concat')), ''))
     if (eeg := folder / 'eeg.dat').exists() and name != ADC:
-        rate = run.jobs['join', name].record.get('settings', {}).get('target_fs')
-        found.append(('eeg.dat', eeg.stat().st_size, f'{rate:g} Hz' if rate else ''))
+        wanted = run.jobs['join', name].record.get('settings', {}).get('target_fs')
+        there = [session.path for session in run.sessions if not session.missing]
+        fs = next((stream.fs for _, stream in plots.raw_recordings(there, name)), None)
+        rate = f'{fs / int(fs / wanted):.6g} Hz' if wanted and fs else ''      # not quite what the config wants, see decimate()
+        found.append(('eeg.dat', eeg.stat().st_size, rate))
     return found
 
 @asked
@@ -464,7 +532,7 @@ def sorted_units(run: Run, name: str) -> dict:
     lengths = [length for _, length in recorded(run, 'sort', name)]
     if None not in lengths:
         seen['cuts'] = ''.join(f'M{at * 1000:.1f} 0V100' for at in np.cumsum(lengths)[:-1] / sum(lengths))
-    moved = [plots.tissue(folder) for folder in sort_results(name, run.config) if (folder / 'ops.npy').exists()]
+    moved = [plots.tissue(folder) for folder in sort_results(name, where(name, run.config)) if (folder / 'ops.npy').exists()]
     moved = [(seconds, depth - np.median(depth, axis=0)) for seconds, depth in filter(None, moved)]
     if moved:
         top = max(float(np.abs(depth).max()) for _, depth in moved)
@@ -477,38 +545,47 @@ def sorted_units(run: Run, name: str) -> dict:
 @asked
 def errors(run: Run, name: str) -> dict:
     """How far the pulses of a probe land from the ADC, for the histogram."""
-    seen = sync_errors(run.config, name)
+    seen = sync_errors(run, name)
     bars, limit = plots.histogram(seen['misses'])
-    spikes = sum(plots.length_of(file) for file in sort_results(name, run.config).values() if file.exists())
-    return {'bars': bars, 'limit': limit, 'off': micro(seen['most']), 'wrong': seen['most'] > LARGE, 'pulses': seen['pulses'],
-            'spikes': spikes}
+    spikes = sum(plots.length_of(file) for file in sort_results(name, where(name, run.config)).values() if file.exists())
+    return {'bars': bars, 'limit': limit, 'off': seen['off'], 'wrong': bool(seen['fault']), 'pulses': seen['pulses'], 'spikes': spikes}
 
 @asked
-def disk(run: Run, where: str) -> dict | None:
-    """What is still to be written for every probe, and how much is free. where: local or remote"""
-    folder = run.config.get(f'{where}_output')
+def disk(run: Run, side: str) -> dict | None:
+    """What is still to be written for every probe, and how much is free. side: local or remote"""
+    folder = run.config.get(f'{side}_output')
     here, parts = run.config['local_output'], []
-    for name in used(run) + [ADC] * (ADC in run.probes):
-        need = raw_size(run, name)
-        if where == 'remote':
-            joined = here / name / 'concat'
-            need = sum(file.stat().st_size for file in files_in(here / name, left_out(name, run.config))) if is_joined(joined) else \
-                need if name == ADC or run.config.get('copy_joined', True) else 0
-        there = sum(file.stat().st_size for file in files_in(folder / name)) if (folder / name).is_dir() else 0
-        parts.append((name, max(need - there, 0)))
+    if side == 'remote' and not server_answers(run.config):
+        return {'why': f'{folder.parent} cannot be reached.'}
     try:
+        for name in used(run) + [ADC] * (ADC in run.probes):
+            if side == 'remote' and is_joined(here / name / 'concat'):
+                need = sum(file.stat().st_size for file in files_in(here / name, left_out(name, run.config)))
+            else:
+                need = will_need(run, name, side == 'local' or name == ADC or run.config.get('copy_joined', True))
+            there = sum(file.stat().st_size for file in files_in(folder / name)) if (folder / name).is_dir() else 0
+            parts.append((name, max(need - there, 0)))
         return {'parts': parts, 'free': plots.free(folder)} if sum(size for _, size in parts) else None
-    except (OSError, StopIteration):
+    except OSError:
         return {'why': f'{folder.parent} cannot be reached.'}
 
-def raw_size(run: Run, name: str) -> int:
-    """Bytes of a probe in all recordings."""
-    there = [session.path for session in run.sessions if not session.missing]
-    return sum((stream.folder / 'continuous.dat').stat().st_size for _, stream in plots.raw_recordings(there, name))
+def will_need(run: Run, name: str, joined: bool) -> int:
+    """Bytes of everything that a run writes for a probe. joined: with the joined file"""
+    there, wanted = [session.path for session in run.sessions if not session.missing], run.config.get('target_fs')
+    raw = eeg = 0
+    for _, stream in plots.raw_recordings(there, name):
+        size = stream.samples * len(stream.channels) * 2
+        raw += size
+        eeg += size // max(int(stream.fs / wanted), 1) if wanted and name != ADC else 0
+    sorted_already = name == ADC or run.jobs.get(('sort', name), Job()).state == 'done'
+    return raw * joined + eeg + (0 if sorted_already else int(raw * SORTED))
 
 @asked
-def copied(run: Run, name: str) -> int:
-    return sum(file.stat().st_size for file in files_in(run.config['remote_output'] / name))
+def copied(run: Run, name: str) -> int | None:
+    if not run.server:
+        return None
+    folder = run.config['remote_output'] / name
+    return sum(file.stat().st_size for file in files_in(folder, phy_caches(folder)))
 
 @asked
 def log(run: Run, step: str, name: str) -> list:

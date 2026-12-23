@@ -27,6 +27,32 @@ ALL_DONE = dict.fromkeys(STEPS, 'done')
 
 # ── The files ─────────────────────────────────────────────────
 
+def test_an_old_sort_that_is_put_back(finished, sessions, monkeypatch):
+    """It still knows which recordings it is from, so it cannot get the times of others."""
+    config = write_config(finished, sessions[::-1], overwrite=True)
+    monkeypatch.setenv('KILOSORT_FAILS_FOR', 'ProbeA')
+    assert pipe(config, '--probes', 'ProbeA', 'ADC') == 1
+    probe = finished / 'local' / 'test' / 'ProbeA'
+    (probe / 'kilosort' / 'params.old').rename(probe / 'kilosort' / 'params.py')
+    os.replace(probe / 'status' / 'sort.old', probe / 'status' / 'sort.json')
+    monkeypatch.delenv('KILOSORT_FAILS_FOR')
+
+    config = write_config(finished, sessions[::-1])
+    assert states(config)['sort'] == 'out of date' and why(config, 'sort') == 'made from recording_0, recording_1'
+    config = write_config(finished, sessions)
+    spikes = (probe / 'kilosort' / 'spike_times.npy').stat().st_mtime_ns
+    assert pipe(config) == 0
+    assert states(config) == ALL_DONE and (probe / 'kilosort' / 'spike_times.npy').stat().st_mtime_ns == spikes
+
+
+def test_a_damaged_result_is_made_again(finished, sessions):
+    config, file = write_config(finished, sessions), finished / 'local' / 'test' / 'ProbeA' / 'adc_spike_times.npy'
+    good = file.read_bytes()
+    file.write_bytes(b'')
+    assert states(config)['align'] == 'out of date'
+    assert pipe(config) == 0 and file.read_bytes() == good
+
+
 def test_every_job_leaves_a_status_file(full):
     for place in ('local', 'remote'):
         folder = full / place / 'test'

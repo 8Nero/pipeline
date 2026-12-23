@@ -105,9 +105,9 @@ def test_a_link_stays_a_link(tmp_path):
 def test_a_file_that_is_open_in_another_program(tmp_path):
     file = tmp_path / 'a.yaml'
     file.write_bytes(GOOD.encode())
-    with open(file), pytest.raises(PermissionError):
+    with open(file), pytest.raises(ValueError, match='open in another program'):
         write(file, 'mine', GOOD)
-    assert read(file) == GOOD
+    assert read(file) == GOOD and [*tmp_path.iterdir()] == [file]
 
 
 def test_which_files_are_configs(tmp_path):
@@ -126,6 +126,10 @@ def test_which_files_are_configs(tmp_path):
     ("  - \"/b\"", "  - '/a'", 'twice'), ("'/results'\n", "'/results'\ntarget_fs: None\n", 'target_fs must be a number'),
     ('remote_output:\n', "remote_output: '/x'\ncopy_mode: newest\n", 'copy_mode must be'), ("'x'", "'a{b}'", 'cannot have {'),
     ("local_output: '/results'\n", '', 'has no local_output'), ("'x'", '2026-11-18', 'cannot be read'),
+    ("'/results'", '"D:\\results"', 'single quotes'), ("'/results'", '"D:\\new"', 'single quotes'), ("'/results'", "'results'", 'whole path'),
+    ("'/results'", "'~/results'", 'whole path'), ('remote_output:\n', 'remote_output: None\n', 'whole path'), ("'/results'", "'/a{b}'", 'cannot have {'),
+    ("'/results'\n", "'/results'\ntarget_fs: True\n", 'target_fs must be a number'), ("'/results'\n", "'/results'\nprobe_filter: ProbeA\n", 'list of probes'),
+    ("'/results'\n", "'/results'\nper_shanks: True\n", 'Do you mean per_shank'), ('{progress_bar: False}', '4', 'job_kwargs must have'),
 ])
 def test_what_is_wrong_is_said_in_one_line(tmp_path, old, now, why):
     assert GOOD.count(old) == 1
@@ -146,6 +150,8 @@ def test_names():
     assert new_name([MORNING, NOON]) == 'mouse12_2026-11-18'
     assert new_name([r'D:\raw\2026-11-18_10-02-11']) == '2026-11-18'
     assert short_names([MORNING, NOON]) == ['10:02', '12:30']
+    assert short_names(['/raw/monday/sleep', r'D:\raw\tuesday\sleep']) == ['monday/sleep', 'tuesday/sleep']
+    assert not wrong_name(new_name(['/raw/' + 'mouse_' * 30]))
     assert short_names(['/raw/m1_sleep_2026-11-18_10-02-11', '/raw/m1_maze_2026-11-18_11-02-11']) == ['sleep', 'maze']
     assert not wrong_name('mouse12_2026-11-18')
     for name in ('', ' ', 'a:b', 'a/b', '..', 'a.', 'nul', 'COM1.x', 'x' * 81, 'a\tb', 'a{b}'):
@@ -160,7 +166,16 @@ def test_a_new_session_has_the_settings_of_the_last_one(tmp_path):
 
     second = make(tmp_path, [NOON], first)
     config = check(second)
-    assert second.name == 'mouse12_2026-11-18-2.yaml' and config['local_output'] == results.resolve() / 'mouse12_2026-11-18-2'
+    assert second.name == 'mouse12_2026-11-18_run2.yaml' and config['local_output'] == results.resolve() / 'mouse12_2026-11-18_run2'
     assert (config['target_fs'], config['probe_filter'], config['overwrite']) == (2500.0, None, False)
-    (results / 'mouse12_2026-11-18-3').mkdir(parents=True)        # results of a run whose config is gone
-    assert make(tmp_path, [NOON], second).name == 'mouse12_2026-11-18-4.yaml'
+    (results / 'mouse12_2026-11-18_run3').mkdir(parents=True)        # results of a run whose config is gone
+    (tmp_path / 'server' / 'mouse12_2026-11-18_run4').mkdir(parents=True)
+    fifth = make(tmp_path, [NOON], second, remote_output=str(tmp_path / 'server'))
+    assert fifth.name == 'mouse12_2026-11-18_run5.yaml'
+
+    # A config that cannot be used as a pattern leaves no empty file behind
+    fifth.write_text(read(fifth).replace("probe_filter: ", "probe_filter: ['A',  # one\n  'B']"), encoding='utf-8')
+    before = {*tmp_path.iterdir()}
+    with pytest.raises(ValueError, match='editor'):
+        make(tmp_path, [MORNING], fifth)
+    assert {*tmp_path.iterdir()} == before

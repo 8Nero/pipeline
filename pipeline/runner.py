@@ -22,13 +22,16 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
+from threading import Thread
 
 from loguru import logger
 
 from .utils import (add_choice, check_sessions, columns, load_config, patiently, probe_label, read_record, setup_logger,
                     setup_pipeline, timestamp, write_record)
 
+PATIENCE = 5        # seconds for a server to answer
 WINDOWS = os.name == 'nt'
 if WINDOWS:
     import ctypes
@@ -75,9 +78,16 @@ def jobs_now(run: dict, output: str) -> list[Path]:
 
 def mark_stopped(run: dict) -> None:
     """The program of a run is gone, so its jobs do not run any more. Without this, it would show only after a minute."""
-    for output in run['output']:        # here and, for a copy, on the server
+    def mark(output: str) -> None:
         for path in jobs_now(run, output):
             write_record(path, read_record(path) | {'state': 'stopped'})
+
+    here, *server = run['output']
+    mark(here)
+    for output in server:       # it can take minutes until Windows says that a server does not answer
+        marking = Thread(target=mark, args=(output,), daemon=True)
+        marking.start()
+        marking.join(PATIENCE)
 
 
 # ── The line ──────────────────────────────────────────────────
@@ -90,13 +100,17 @@ def line() -> list[dict]:
         run = {'number': number, 'why': '', **read_record(file(number, 'json'))}
         if 'state' not in run:      # a power cut can leave an empty file
             continue
-        if run['state'] in ('waiting', 'running') and not there:
+        if run['state'] in ('waiting', 'running') and not there and not is_starting(run):
             run['state'] = 'broken off'
         elif run['state'] == 'running':
             run['why'] = ', '.join(f'{probe_label(path.parts[-3])} {path.stem.partition("_")[0]}'
                                    for path in jobs_now(run, run['output'][0]))
         runs.append(run)
     return runs[::-1]
+
+def is_starting(run: dict) -> bool:
+    """Whether the program of a run was started just now, and has not said yet that it is there."""
+    return 'pid' not in run and datetime.now().astimezone() - datetime.fromisoformat(run['since']) < timedelta(minutes=1)
 
 def add(config_path: str, only: list[str] | None = None, probes: list[str] | None = None, again: list | None = None) -> int:
     """Put a run at the end of the line. Stops if something cannot work, because later nobody is there to see it.
@@ -123,8 +137,8 @@ def add(config_path: str, only: list[str] | None = None, probes: list[str] | Non
     return number
 
 def with_again(config: dict, again: list | None) -> dict:
-    """The config of a run, with the jobs that it does again. They count more than overwrite: False in the file."""
-    return {**config, 'overwrite': config['overwrite'] or again} if again else config
+    """The config of a run, with the jobs that it does again. The page always says which, and that counts more than the file."""
+    return config if again is None else {**config, 'overwrite': again}
 
 def start(number: int) -> int:
     """Put a run at the end of the line again. It goes on where it was."""
@@ -239,7 +253,7 @@ def work(number: int) -> None:
 
     try:
         from .run_script import carry_out, choose
-        config = with_again(setup_pipeline(file(number, 'yaml')), run.get('again'))
+        config = with_again(setup_pipeline(file(number, 'yaml')), run.get('again')) | {'since': run['added']}
         config['job_kwargs'] = {**config.get('job_kwargs', {}), 'progress_bar': True}      # the page reads the bars in the log
         failed = carry_out(choose(config, run['only'], run['probes']), config, side_by_side=True, since=run['added'])
         reasons = [f'{probe_label(name)} {step}: {why}' for (step, name), why in failed.items()]

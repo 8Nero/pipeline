@@ -63,7 +63,7 @@ def test_a_loose_sync_cable_does_not_stop_the_sort(sessions, tmp_path, capfd):
     write_session(tmp_path / 'loose', silent=['ProbeA'])
     config, probe = write_config(tmp_path, [sessions[0], str(tmp_path / 'loose')]), tmp_path / 'local' / 'test' / 'ProbeA'
     assert pipe(config, '--probes', 'ProbeA') == 1
-    assert 'No sync pulses from ProbeA in recording 1' in capfd.readouterr().err
+    assert 'No sync pulses from ProbeA in loose' in capfd.readouterr().err
     assert (probe / 'kilosort' / 'spike_times.npy').exists()
     assert not (probe / 'adc_spike_times.npy').exists()
 

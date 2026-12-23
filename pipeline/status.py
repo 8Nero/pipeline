@@ -55,7 +55,10 @@ def operation(fn):
 def is_replaced(step: str, name: str, config: dict) -> bool:
     """Whether a job makes its results again. overwrite is True, False, or a list of such jobs, as [step, probe]."""
     again = config['overwrite']
-    return [step, name] in again if isinstance(again, list) else bool(again)
+    if not ([step, name] in again if isinstance(again, list) else again):
+        return False
+    begun = read(status_file(step, name, config)).get('started')        # its old results were discarded then
+    return not (config.get('since') and begun and datetime.fromisoformat(begun) >= datetime.fromisoformat(config['since']))
 
 def check_not_running(step: str, name: str, config: dict) -> None:
     """Stop if another process does the same job right now."""
@@ -69,22 +72,25 @@ def check_not_running(step: str, name: str, config: dict) -> None:
     if record.get('state') == 'running' and file.stat().st_mtime_ns != before:
         raise RuntimeError(f"Already running, {started(record)}")
 
-def check_sorts(step: str, name: str, config: dict) -> None:
-    """Stop before a job replaces a sort of other recordings, or the joined file and sync map that go with it.
-    It can hold hours of work in phy."""
+def old_sorts(step: str, name: str, config: dict) -> dict[str, str]:
+    """The probes with a sort of other recordings that a job would replace, or whose joined file and sync map it would replace.
+    Each with what is different. It can hold hours of work in phy."""
     if step not in ('sync', 'join', 'sort'):
-        return
+        return {}
     if step == 'sort':
         sorts = [(name, config)]
     elif other_recordings('join', name, config):
         probes = [name] if name != ADC else [d.parent.name for d in sorted(config['local_output'].glob('*/kilosort'))]
         sorts = [(probe, {**config, 'per_shank': per_shank}) for probe in probes for per_shank in (False, True)]
     else:
-        return
-    for probe, kind in sorts:
-        if is_replaced('sort', probe, config) or not any(is_sorted(d) for d in sort_results(probe, kind)):
-            continue
-        if why := other_recordings('sort', probe, kind):
+        return {}
+    return {probe: why for probe, kind in sorts if any(is_sorted(d) for d in sort_results(probe, kind))
+            and (why := other_recordings('sort', probe, kind))}
+
+def check_sorts(step: str, name: str, config: dict) -> None:
+    """Stop before a sort of other recordings is replaced without a word from you."""
+    for probe, why in old_sorts(step, name, config).items():
+        if not is_replaced('sort', probe, config):
             raise ValueError(f"The sort of {probe_label(probe)} does not fit the config: it was {why}. "
                              "To keep it, change run_name. To replace it, set overwrite: True for one run")
 
@@ -103,6 +109,8 @@ def discard(step: str, name: str, config: dict) -> None:
         marks = [config['local_output'] / name / 'concat' / 'binary.json']
     else:
         marks = [results_dir / 'params.py' for results_dir in sort_results(name, config)]
+        if any(mark.exists() for mark in marks):
+            marks.append(status_file(step, name, config))       # says which recordings the old sort is from
     for mark in marks:
         if mark.exists():
             patiently(lambda: mark.replace(mark.with_suffix('.old')))
@@ -173,6 +181,14 @@ def on_server(config: dict) -> dict:
     """The config with the copy on the server in place of the local folder."""
     return {**config, 'local_output': config['remote_output']}
 
+def server_answers(config: dict) -> bool:
+    """Whether the folder for the copies can be reached. Path.exists() does not say no in Windows if a server is away, it raises."""
+    return config.get('remote_output') is not None and os.path.isdir(config['remote_output'].parent)
+
+def where(name: str, config: dict) -> dict:
+    """The config for the place where the results of a probe are: this computer, or the server if they are only there."""
+    return config if (config['local_output'] / name).is_dir() or not server_answers(config) else on_server(config)
+
 def started(record: dict) -> str:
     return f"started on {record['computer']}, {record['started'][:16]}"
 
@@ -207,7 +223,7 @@ def has_results(step: str, name: str, config: dict) -> bool:
         return bool(results_dirs) and all(is_sorted(d) for d in results_dirs)
     if step == 'align':
         return any(file.exists() for file in sort_results(name, config).values())
-    return config.get('remote_output') is not None and (config['remote_output'] / name).is_dir()
+    return config.get('remote_output') is not None and os.path.isdir(config['remote_output'] / name)
 
 
 # ── Whether the results are up to date ────────────────────────
@@ -267,25 +283,32 @@ def _fits(adc_file: Path, results_dir: Path, sync_map_file: Path) -> bool:
     """Compares 1000 spikes from all over the recording."""
     if not adc_file.exists():
         return False
-    adc_times = np.load(adc_file, mmap_mode='r')
-    spike_samples = np.load(results_dir / 'spike_times.npy', mmap_mode='r').squeeze()
+    try:
+        adc_times = np.load(adc_file, mmap_mode='r')
+        spike_samples = np.load(results_dir / 'spike_times.npy', mmap_mode='r').squeeze()
+        sync_map, fs = np.load(sync_map_file), kilosort_fs(results_dir)
+    except (OSError, ValueError, EOFError, TypeError):      # damaged, for example by a power cut
+        return False
     if adc_times.shape != spike_samples.shape:
         return False
     some = np.linspace(0, max(spike_samples.size - 50, 0), 20, dtype=int)[:, None] + np.arange(min(spike_samples.size, 50))
-    expected = to_adc_time(spike_samples[some] / kilosort_fs(results_dir), np.load(sync_map_file))
+    expected = to_adc_time(spike_samples[some] / fs, sync_map)
     return np.allclose(adc_times[some], expected, rtol=0, atol=1e-6)
+
+def phy_caches(folder: Path) -> list[str]:
+    """Where phy keeps thousands of small files, in the folder of a probe. It writes there even if one only looks."""
+    return [f'{d.relative_to(folder)}/.phy' for d in (folder / 'kilosort', *folder.glob('kilosort/shank_*'))]
 
 def not_copied(name: str, config: dict) -> str:
     """Says so if a file is not on the server, or was changed after the copy, for example in phy."""
     folder, copied = config['local_output'] / name, config['remote_output'] / name
-    phy = [f'{d.relative_to(folder)}/.phy' for d in (folder / 'kilosort', *folder.glob('kilosort/shank_*'))]
-    for file in files_in(folder, left_out(name, config) + phy):         # phy writes there and in its log even if one only looks
+    for file in files_in(folder, left_out(name, config) + phy_caches(folder)):
         path = file.relative_to(folder)
-        if path.suffix == '.log':
+        if path.suffix == '.log':       # phy writes there even if one only looks
             continue
         try:
             changed, copied_at = file.stat().st_mtime, (copied / path).stat().st_mtime
-        except FileNotFoundError:
+        except OSError:
             if file.exists():       # and not gone since a moment ago
                 return f"{path.as_posix()} is not on the server"
             continue
@@ -324,7 +347,7 @@ def done_since(moment: str, step: str, name: str, config: dict) -> bool:
 def standings(config: dict) -> dict[tuple[str, str], tuple[str, str, dict]]:
     """How every job of a run stands, why, and what its status file says. Probes that are not on this computer are looked up
     on the server. Changes nothing."""
-    server = on_server(config) if config.get('remote_output') is not None else None
+    server = on_server(config) if server_answers(config) else None
     names = list_probes(config) if can_read(config) else []
     for place in (config, server) if server else (config,):
         for folder in sorted(place['local_output'].glob('*')):
@@ -333,13 +356,18 @@ def standings(config: dict) -> dict[tuple[str, str], tuple[str, str, dict]]:
 
     found = {}
     for name in names:
-        place = server if server and not (config['local_output'] / name).is_dir() else config
+        place = config if server is None or (config['local_output'] / name).is_dir() else server
         for step in STEPS:
-            if has_step(name, step) and (step != 'copy' or server):
-                word, why = state(step, name, place)
-                if word == 'removed' and place is server:
-                    word = 'done'       # with copy_joined: False the joined file is not copied
-                found[step, name] = word, why, read(status_file(step, name, place))
+            if not has_step(name, step) or step == 'copy' and config.get('remote_output') is None:
+                continue
+            record = read(status_file(step, name, place))
+            if step == 'copy' and server is None:       # nobody can look, so what is written here has to do
+                found[step, name] = record.get('state', ''), record.get('error', ''), record
+                continue
+            word, why = state(step, name, place)
+            if word == 'removed' and place is not config:
+                word = 'done'       # with copy_joined: False the joined file is not copied
+            found[step, name] = word, why, record
     return found
 
 def table(config: dict) -> str:
@@ -363,4 +391,6 @@ def table(config: dict) -> str:
         text += ['', "* from before there were status files, so its settings are unknown"]
     if not can_read(config):
         text += ['', "The sessions cannot be reached, so nothing was compared with them"]
+    if config.get('remote_output') is not None and not server_answers(config):
+        text += ['', f"{config['remote_output'].parent} cannot be reached, so the copies were not checked"]
     return '\n'.join(text)

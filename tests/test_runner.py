@@ -53,6 +53,30 @@ def over(runs):
     return not any(each['state'] in ('waiting', 'running') for each in runs.values())
 
 
+def test_what_a_run_has_replaced_is_not_replaced_again(tmp_path, sessions, monkeypatch):
+    """The first shank is sorted and the second one fails. Going on does only the second, and your work in phy stays."""
+    monkeypatch.setenv('KILOSORT_FAILS_FOR', 'shank_1')
+    config = write_config(tmp_path / 'one', sessions[:1], per_shank=True, overwrite=True)
+    number = runner.add(str(config), only=['join', 'sort'], probes=['ProbeA'])
+    wait_until(over)
+    mine = tmp_path / 'one' / 'local' / 'test' / 'ProbeA' / 'kilosort' / 'shank_0' / 'cluster_group.tsv'
+    mine.write_text(mine.read_text() + '99\tgood\n')
+    monkeypatch.delenv('KILOSORT_FAILS_FOR')
+    number = runner.start(number)
+    assert wait_until(over)[number]['state'] == 'done'
+    assert '99\tgood' in mine.read_text() and (mine.parents[1] / 'shank_1' / 'params.py').exists()
+
+
+def test_a_server_that_does_not_answer_cannot_block_a_stop(tmp_path, monkeypatch):
+    seen, answer = [], threading.Event()
+    monkeypatch.setattr(runner, 'jobs_now', lambda run, output: seen.append(output) or output == 'server' and answer.wait(60) or [])
+    monkeypatch.setattr(runner, 'PATIENCE', .1)
+    begun = time.monotonic()
+    runner.mark_stopped({'output': ['here', 'server']})
+    answer.set()
+    assert seen == ['here', 'server'] and time.monotonic() - begun < 5
+
+
 # ── Side by side ──────────────────────────────────────────────
 
 NAMES = ['OneBox-ADC', 'ProbeA', 'ProbeB', 'ProbeC']
@@ -191,6 +215,15 @@ def test_after_a_power_cut(finished, sessions, tmp_path, monkeypatch, capsys):
     assert 'Seems to be running' not in runner.file(3, 'log').read_text(encoding='utf-8', errors='replace')
     assert command('start') == 0
     assert [each['number'] for each in runner.line()] == [3, 4]     # nothing is broken off any more
+
+
+def test_a_run_that_is_just_starting_is_not_broken_off():
+    """Its program needs a second or two until it can say that it is there."""
+    runner.file(1, 'json').parent.mkdir(parents=True)
+    for since, state in (('2026-12-22 18:40:00+01:00', 'broken off'), (runner.timestamp(), 'waiting')):
+        runner.write_record(runner.file(1, 'json'), {'name': 'a', 'state': 'waiting', 'since': since, 'output': ['a']})
+        assert runner.line()[0]['state'] == state
+    runner.remove(1)
 
 
 def test_a_run_that_fails_says_why(sessions, tmp_path, monkeypatch, capsys):

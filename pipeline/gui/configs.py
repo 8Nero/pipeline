@@ -3,7 +3,9 @@
 A config belongs to the person who wrote it. So only the text of that one setting changes, and comments and order stay.
 Afterwards the whole text is read again. If it does not say exactly what it should, nothing is written.
 """
+import difflib
 import locale
+import os
 import re
 import shutil
 from functools import lru_cache
@@ -33,6 +35,8 @@ job_kwargs:
   progress_bar: True
   mp_context: 'spawn'
 """
+SETTINGS = {*yaml.safe_load(NEW), 'probe_filter', 'openblas_threads'}
+QUOTES = r"a path with \ in it needs single quotes, like 'D:\data'"
 BY_HAND = "This config is written in a way that can only be changed in an editor"
 DAY = re.compile(r'(\d{4})-(\d\d)-(\d\d)(?:[_ T](\d\d)-(\d\d)-(\d\d))?')       # in the name that Open Ephys gives a session
 
@@ -49,9 +53,20 @@ def write(path: Path, text: str, before: str) -> None:
     if read(path) != before:
         raise ValueError(f"{path.name} was changed in another program just now. Nothing was saved")
     part_file = path.with_name(path.name + '.part')
-    part_file.write_bytes(text.encode('utf-8'))
-    shutil.copymode(path, part_file)
-    patiently(lambda: part_file.replace(path))
+    try:
+        part_file.write_bytes(text.encode('utf-8'))
+        shutil.copymode(path, part_file)
+        patiently(lambda: part_file.replace(path))
+    except PermissionError:
+        part_file.unlink(missing_ok=True)
+        raise ValueError(f"{path.name} is open in another program, or it is read-only. Nothing was saved") from None
+
+def write_new(path: Path, text: str) -> Path:
+    """Write a config that is not there yet."""
+    text = text.encode('utf-8')     # before the file is there, so a mistake leaves no empty one
+    with open(path, 'xb') as file:
+        file.write(text)
+    return path
 
 def change(text: str, **values) -> str:
     """The text of a config with other values: None, True, a number, a text or a list of texts."""
@@ -128,17 +143,34 @@ def _check(path: Path, _changed: int) -> dict:
     try:
         config = load_config(path)
         config['session_paths'] = config['session_paths'] or []
-        if why := wrong(config):
+        if why := wrong_paths(written(read(path))) or wrong(config):
             raise ValueError(f"{path.name}: {why}")
         return config
     except yaml.YAMLError as exc:
         where = f'line {exc.problem_mark.line + 1}: ' if getattr(exc, 'problem_mark', None) else ''
-        raise ValueError(f"{path.name}, {where}{getattr(exc, 'problem', None) or exc}") from None
+        what = getattr(exc, 'problem', None) or str(exc)
+        raise ValueError(f"{path.name}, {where}{QUOTES if 'escape' in what else what}") from None
     except KeyError as exc:
         raise ValueError(f"{path.name} has no {exc.args[0]}") from None
     except (AttributeError, TypeError, UnicodeDecodeError) as exc:
         raise ValueError(f"{path.name} cannot be read: {exc}") from None
 
+
+def wrong_paths(said: dict) -> str:
+    """Why the folders in a config, as they are written there, cannot be right."""
+    if not isinstance(said['session_paths'] or [], list):
+        return "session_paths must be a list of folders"
+    paths = [('session_paths', path) for path in said['session_paths'] or []] + [('local_output', said['local_output'])]
+    if said.get('remote_output') is not None:
+        paths.append(('remote_output', said['remote_output']))
+    for name, path in paths:
+        if isinstance(path, str) and not path.isprintable():
+            return f"{name}: {QUOTES}"
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            return f"{name} must be a whole path, and {path!r} is not one"
+    if re.search('[{}]', said['local_output']):
+        return "local_output cannot have { or } in it"
+    return ''
 
 def wrong(config: dict) -> str:
     """What would only fail later, some of it after hours. Quotes around True or None are easy to miss."""
@@ -149,10 +181,18 @@ def wrong(config: dict) -> str:
             return f"{name} must be True or False, without quotes"
     if not isinstance(config['session_paths'], list) or not all(isinstance(path, str) for path in config['session_paths']):
         return "session_paths must be a list of folders"
-    if len(set(config['session_paths'])) < len(config['session_paths']):
+    if len(set(map(Path, config['session_paths']))) < len(config['session_paths']):
         return "a session is in session_paths twice"
-    if not isinstance(config.get('target_fs'), int | float | None) or config.get('target_fs') == 0:
-        return "target_fs must be a number, or nothing"
+    rate, skipped = config.get('target_fs'), config.get('probe_filter')
+    if rate is not None and (isinstance(rate, bool) or not isinstance(rate, int | float) or not rate > 0):
+        return "target_fs must be a number above 0, or nothing"
+    if skipped is not None and not (isinstance(skipped, list) and all(isinstance(name, str) for name in skipped)):
+        return "probe_filter must be a list of probes"
+    if not isinstance(config['job_kwargs'], dict):
+        return "job_kwargs must have settings of its own below it, such as n_jobs: 4"
+    for name in config:
+        if name not in SETTINGS and (near := difflib.get_close_matches(str(name), SETTINGS - config.keys(), 1, .8)):
+            return f"there is no setting {name}. Do you mean {near[0]}?"
     if config.get('remote_output') and config.get('copy_mode') not in ('newer', 'all', 'skip-all', 'prompt'):
         return "copy_mode must be 'newer', 'all', 'skip-all' or 'prompt'"
     return wrong_name(config['run_name'])
@@ -172,7 +212,7 @@ def value_of(path: Path, name: str):
         return None
 
 def wrong_folder(folder: str) -> str:
-    return '' if Path(folder).is_dir() else f"There is no folder {folder}"
+    return '' if os.path.isdir(folder) else f"There is no folder {folder}"
 
 def wrong_name(name: str) -> str:
     """Why a run cannot have this name. Its folder is named after it, also on Windows."""
@@ -223,28 +263,29 @@ def short_names(sessions: list[str]) -> list[str]:
     if all(names) and len(set(names)) == len(names):
         return names
     times = [f'{found[4]}:{found[5]}' if (found := DAY.search(folder)) and found[4] else folder for folder in folders]
-    return times if len(set(times)) == len(times) else folders
+    if len(set(times)) == len(times):
+        return times
+    return folders if len(set(folders)) == len(folders) else ['/'.join(PureWindowsPath(path).parts[-2:]) for path in sessions]
 
 def new_name(sessions: list[str]) -> str:
     """What the names of all recordings have in common, and the day: mouse12_2026-11-18"""
-    return re.sub(r'[^\w.-]', '', '_'.join([*common(sessions), day_of(sessions[0])]).lower()).strip('_.-') or 'session'
+    return re.sub(r'[^\w.-]', '', '_'.join([*common(sessions), day_of(sessions[0])]).lower())[:60].strip('_.-') or 'session'
 
-def free_name(name: str, folder: Path, results: Path | None) -> str:
-    """This name, with a number if there is a config or a folder with results of this name already."""
-    first, number = re.sub(r'-\d$', '', name), 1
-    while (folder / f'{name}.yaml').exists() or (results and (results / name).exists()):
+def free_name(name: str, folder: Path, *results: Path | None) -> str:
+    """This name, with a number if there is a config or a folder with results of this name already, here or on the server."""
+    first, number = re.sub(r'_run\d+$', '', name), 1
+    while (folder / f'{name}.yaml').exists() or any((place / name).exists() for place in results if place):
         number += 1
-        name = f'{first}-{number}'
+        name = f'{first}_run{number}'       # and not -2, because a date can end like that
     return name
 
 def make(folder: Path, sessions: list[str], like: Path | None = None, **values) -> Path:
     """Write the config of a new session, with the settings of another one."""
     text = read(like) if like else NEW
     old = written(text) | values
-    results = Path(old['local_output']) if old.get('local_output') else None
-    name = free_name(new_name(sessions), folder, results)
+    results = [Path(old[place]) for place in ('local_output', 'remote_output') if old.get(place)]
+    name = free_name(new_name(sessions), folder, *results)
+    if why := wrong_name(name):
+        raise ValueError(why)
     values |= {'run_name': name, 'session_paths': sessions, 'probe_filter': None, 'overwrite': False}
-    path = folder / f'{name}.yaml'
-    with open(path, 'xb') as file:
-        file.write(change(text, **values).encode('utf-8'))
-    return path
+    return write_new(folder / f'{name}.yaml', change(text, **values))

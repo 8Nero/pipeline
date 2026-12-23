@@ -1,0 +1,164 @@
+"""What the page finds out about a run, also if something is missing, damaged or somewhere else."""
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from conftest import pipe, write_config
+from fake_session import write_session
+from pipeline.gui import look
+from pipeline.utils import ADC, STEPS
+
+
+def seen(folder) -> look.Run:
+    return look.look(folder / 'config.yaml', [])
+
+def states(run, probe='ProbeA') -> dict:
+    return {step: run.jobs[step, probe].state for step in STEPS}
+
+ALL_DONE = dict.fromkeys(STEPS, 'done')
+
+
+# ── Where the results are ─────────────────────────────────────
+
+def test_results_that_are_only_on_the_server(finished):
+    shutil.rmtree(finished / 'local' / 'test')
+    run = seen(finished)
+    assert states(run) == ALL_DONE and run.stands == 'done'
+    assert run.jobs['sort', 'ProbeA'].shows == '2 good'
+    for kind in ('sync', 'sort', 'align'):
+        rows = look.strips(run, kind)['rows']
+        assert rows.keys() == {'ProbeA', 'ProbeB'} and all(all(row) for row in rows.values())
+    assert look.probe(run, 'ProbeA')['units'] == 4
+    assert look.moment(run, run.sessions[1].path, 3.0, .3)['lanes'][0][2].endswith('µs')
+
+
+def test_the_server_is_away(finished, capsys):
+    """The status files on this computer still say what was copied. The rest goes on as usual."""
+    (finished / 'remote').rename(finished / 'gone')
+    run = seen(finished)
+    assert states(run) == ALL_DONE and not run.server
+    assert 'cannot be reached' in look.disk(run, 'remote')['why']
+    pipe(finished / 'config.yaml', '--status')
+    assert 'remote cannot be reached, so the copies were not checked' in capsys.readouterr().out
+
+
+def test_earlier_runs_say_how_long_it_takes(finished, sessions):
+    write_config(finished, sessions, run_name='second')
+    run = seen(finished)
+    assert run.stands == 'ready' and run.minutes > 0
+    assert all(run.jobs[step, 'ProbeB'].minutes is not None for step in ('join', 'sort'))
+
+
+def test_the_disk(finished, sessions, tmp_path):
+    raw = sum(file.stat().st_size for path in sessions for file in Path(path).rglob('continuous.dat'))
+    assert look.disk(seen(finished), 'local') is None           # all is there
+    write_config(finished, sessions, run_name='second')
+    need = sum(size for _, size in look.disk(seen(finished), 'local')['parts'])
+    assert raw < need < 1.1 * raw           # the joined files, a little for the EEG and the sorts
+    write_config(finished, sessions, run_name='second', copy_joined=False)
+    assert sum(size for _, size in look.disk(seen(finished), 'remote')['parts']) < need
+
+
+# ── Recordings ────────────────────────────────────────────────
+
+def test_two_sessions_with_the_same_name(tmp_path):
+    for day, seconds in (('monday', 6.0), ('tuesday', 9.0)):
+        write_session(tmp_path / day / 'sleep', probes=['ProbeA'], seconds=seconds)
+    paths = [str(tmp_path / day / 'sleep') for day in ('monday', 'tuesday')]
+    assert pipe(write_config(tmp_path, paths), '--only', 'sync') == 0
+    run = seen(tmp_path)
+    assert [session.name for session in run.sessions] == ['monday/sleep', 'tuesday/sleep']
+    first, second = look.strips(run, 'sync')['rows']['ProbeA']
+    assert first['line'] != second['line']
+    assert [look.moment(run, path, 3.0, .3)['lanes'][0][2][-2:] for path in paths] == ['µs', 'µs']
+
+    write_config(tmp_path, paths[1:])           # and now one of them is left out
+    assert look.place_of(seen(tmp_path), ['sleep', 'sleep']) == [0]
+
+
+def test_a_session_that_cannot_be_read(tmp_path, sessions):
+    """One is not there, one was stopped in between, and in one a probe was deleted."""
+    write_session(tmp_path / 'stopped')
+    node = tmp_path / 'stopped' / 'Record Node 101'
+    shutil.copytree(node / 'experiment1', node / 'experiment2')
+    write_config(tmp_path, [sessions[0], '/not/here', str(tmp_path / 'stopped')])
+    run = seen(tmp_path)
+    assert run.sessions[0].missing == '' and 'more than one experiment' in run.sessions[2].missing
+    assert 'more than one experiment' in look.moment(run, str(tmp_path / 'stopped'), 1.0, .3)['why']
+
+    write_session(tmp_path / 'less')
+    shutil.rmtree(next((tmp_path / 'less').rglob('continuous/OneBox-100.ProbeB')))
+    write_config(tmp_path, [str(tmp_path / 'less')])
+    run = seen(tmp_path)
+    assert run.probes == ['ProbeA', ADC] and not run.sessions[0].missing
+    assert run.stands == 'ready'
+
+
+def test_a_recording_without_the_adc(tmp_path):
+    write_session(tmp_path / 'raw')
+    shutil.rmtree(next((tmp_path / 'raw').rglob(f'continuous/OneBox-100.{ADC}')))
+    write_config(tmp_path, [str(tmp_path / 'raw')])
+    run = seen(tmp_path)
+    for what in (look.inputs(run, run.sessions[0].path, 1.0), look.moment(run, run.sessions[0].path, 1.0, .3)):
+        assert what == {'why': 'The ADC is not in this recording.'}
+
+
+def test_which_recordings_are_new(sessions):
+    """A path can be written in more than one way."""
+    known = {sessions[0].replace('recording_0', '/recording_0')}
+    found = look.new_recordings([str(Path(sessions[0]).parent)], known)
+    assert [session.path for _, day in found for session in day] == sessions[1:]
+
+
+# ── What is wrong ─────────────────────────────────────────────
+
+@pytest.mark.parametrize('file, step, state, shows', [
+    ('sync_map.npy', 'sync', 'done', 'unreadable'), ('adc_spike_times.npy', 'align', 'out of date', ''),
+    ('kilosort/spike_clusters.npy', 'sort', 'done', 'unreadable'), ('kilosort/cluster_KSLabel.tsv', 'sort', 'done', 'unreadable'),
+    ('status/sort.json', 'copy', 'done', ''),
+])
+def test_one_damaged_file_does_not_hide_the_rest(finished, file, step, state, shows):
+    damaged = finished / 'local' / 'test' / 'ProbeA' / file
+    damaged.write_bytes(b'\xff\xfe\n\xff\t\xff\n')
+    run = seen(finished)
+    assert run.jobs[step, 'ProbeA'].state in (state, 'out of date') and run.jobs[step, 'ProbeA'].shows == shows
+    assert states(run, 'ProbeB') == ALL_DONE
+    for ask in ('sync', 'sort', 'align'):
+        assert 'ProbeB' in look.strips(run, ask)['rows']
+
+
+def test_a_sync_that_cannot_be_right(finished, monkeypatch):
+    file = finished / 'local' / 'test' / 'ProbeA' / 'sync_map.npy'
+    good = np.load(file)
+    second = good[:, 1] > seen(finished).sessions[1].start
+
+    def problem(sync_map):
+        np.save(file, sync_map)
+        run = seen(finished)
+        assert run.jobs['sync', 'ProbeA'].wrong and [what[:2] for what in run.problems] == [('sync', 'ProbeA')]
+        assert look.sync(run)['rows'][0][3] and not look.sync(run)['rows'][1][3]
+        return run.problems[0][2]
+    lost = good.copy()
+    lost[20:, 0] = np.r_[good[21:, 0], good[-1, 0] + .3]
+    assert 'some must be missing' in problem(lost)
+    chirp = good.copy()
+    chirp[second, 0] += 3.77
+    assert 'paired with those of the ADC about 4 s away' in problem(chirp)
+    monkeypatch.setattr(look, 'SILENT', 2)
+    assert 'stop 3 s before those of the ADC' in problem(good[good[:, 1] < good[-1, 1] - 3])
+
+    np.save(file, good)
+    assert not seen(finished).problems
+
+
+# ── What it reads from the status files ───────────────────────
+
+def test_a_damaged_status_file(finished):
+    file = finished / 'local' / 'test' / 'ProbeA' / 'status' / 'join.json'
+    file.write_text('{"state": "do', encoding='utf-8')
+    assert states(seen(finished))['join'] == 'done'
+    record = json.loads((file.parent / 'sync.json').read_text(encoding='utf-8'))
+    assert record['recordings'] == [['recording_0', 240000], ['recording_1', 240000]]

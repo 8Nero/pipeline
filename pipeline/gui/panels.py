@@ -1,4 +1,5 @@
 """The lower part of the page: a panel for a probe, one for a moment of a recording, and one for a step."""
+import re
 from pathlib import Path
 
 from ..utils import ADC, format_size, probe_label
@@ -55,6 +56,7 @@ def place(page, path, shown: str = ''):
     return tag('button.place', shown or path.name, on_click=lambda _: page.open_path(path), title=str(path))
 
 def clock_time(seconds: float, fine: bool) -> str:
+    seconds = round(seconds, 3)
     whole = int(seconds)
     text = f'{whole // 3600}:{whole // 60 % 60:02}:{whole % 60:02}'
     return text + f'{seconds % 1:.3f}'[1:] if fine else text
@@ -68,7 +70,7 @@ def probe_panel(page):
     if probe == ADC:
         return inputs_panel(page)
     seen = page.know('probe', probe) or {}
-    says = f'{seen["good"]} good of {seen["units"]}' if seen.get('units') is not None else f'{seen["count"]} contacts' if seen else ''
+    says = f'{seen["good"]} good of {seen["units"]}' if seen.get('units') is not None else f'{seen["count"]} contacts' if 'count' in seen else ''
     body = []
     if seen.get('map'):
         drawn = seen['map']
@@ -154,11 +156,15 @@ def step_panel(page):
         body = progress(page, step, probe, job)
     elif not ran:
         body = [note(NOTHING[step])]
-    else:
-        body = RESULTS[step](page, probe, job)
+    else:       # a sort that has failed or was removed would say 0 units
+        body = RESULTS[step](page, probe, job) if step == 'sync' or job.state in ('done', 'out of date') else []
     if face != 'settings' and ran and job.state != 'running':
-        why = [note(f'{job.state.capitalize()}: {job.why}' if job.state in ('failed', 'out of date') else job.state.capitalize(),
+        why = [note(f'{job.state.capitalize()}: {plain(job.why)}' if job.state in ('failed', 'out of date') else job.state.capitalize(),
                     '.wrong' if job.state == 'failed' else '.note')] if job.state != 'done' else []
+        if job.wrong:
+            why.append(note(f'{job.note[0].upper()}{job.note[1:]}.', '.wrong'))
+        if step == 'copy' and not run.server:
+            why.append(note('The server cannot be reached, so the copy was not checked.'))
         again = again_button(page, step, probe) if step != 'sync' and not run.locked else []
         body = (why + again + body) if face == 'log' else (why + body + again)
 
@@ -172,15 +178,25 @@ def step_panel(page):
     return panel(page, 'step', step.capitalize(), tools, head + [tag('div.face', *body, key=face, style=colour(run, probe) if probe else '')],
                  foot)
 
+def plain(why: str) -> str:
+    """A reason without the names that Python gives its errors, and without the place of the log, which is right below."""
+    return re.sub(r' \(see .*\)$|\b\w+(\.\w+)*(Error|Exception): ', '', why)
+
 def again_button(page, step: str, probe: str) -> list:
-    """Run one job again. A sort can hold work of yours, so that needs a second click."""
+    """Run one job again. A sort can hold work of yours, so that needs a second click. One that has failed goes on where it was."""
+    whole = [[step, probe]]
     if page.asks == ('again', step, probe):
         return [note('This replaces the sort, also what you changed in phy.', ''),
-                tag('div.acts', tag('button.btn.little.first-choice', 'Replace', on_click=lambda _: page.run_again(step, probe)),
-                    tag('button.btn.little', 'Keep it', on_click=lambda _: page.ask(None)))]
-    risky = step == 'sort' and page.run.jobs[step, probe].state in ('done', 'out of date')
-    action = (lambda _: page.ask(('again', step, probe))) if risky else (lambda _: page.run_again(step, probe))
-    return [tag('div.acts', tag('button.btn.little', 'Run again', on_click=action))]
+                tag('div.acts', tag('button.btn.little.first-choice', 'Replace', key='replace', disabled=not page.ripe,
+                                    on_click=lambda _: page.run_again(step, probe, whole)),
+                    tag('button.btn.little', 'Keep it', key='keep', on_click=lambda _: page.ask(None)))]
+    if step != 'sort':
+        action = lambda _: page.run_again(step, probe, whole)
+    elif page.run.jobs[step, probe].state in ('done', 'out of date') or probe in page.run.old_sorts:
+        action = lambda _: page.ask(('again', step, probe))
+    else:
+        action = lambda _: page.run_again(step, probe, [])
+    return [tag('div.acts', tag('button.btn.little', 'Run again', key='again', on_click=action))]
 
 
 # Settings
@@ -199,7 +215,7 @@ def sort_settings(page) -> list:
     apart = bool(page.run.config.get('per_shank'))
     return [setting('Shanks', choice('Shanks', [(False, 'Together'), (True, 'Apart')], apart,
                                      lambda value: page.set('per_shank', value), page.run.locked)),
-            note('One sort for each shank.' if apart else 'One sort for the whole probe.')]
+            note('One sort for each shank. A sort of the whole probe is kept.' if apart else 'One sort for the whole probe.')]
 
 def copy_settings(page) -> list:
     config, locked = page.run.config, page.run.locked
@@ -289,7 +305,7 @@ def align_result(page, probe, job) -> list:
     return [much(seen['off'], 'off at most', '.wrong' if seen['wrong'] else ''),
             tag('div', tag('div.hist', *drawn, role='img', aria_label=f'How far the pulses land from the ADC, at most {seen["off"]}'),
                 tag('div.axis', *[tag('small', text, style=f'left:{at}%') for text, at in
-                                  ((f'−{limit * .75:.3g}', 12.5), ('0', 50), (f'+{limit * .75:.3g} µs', 87.5))])),
+                                  ((f'−{limit:g}', 4), ('0', 50), (f'+{limit:g} µs', 93))])),
             note(f'How far each of {seen["pulses"]:,} sync pulses lands from the ADC’s. {seen["spikes"]:,} spikes have their ADC time.')]
 
 def between(low: float, wide: float) -> str:

@@ -7,9 +7,9 @@ differs. So a button stays the same button while you press it, and what you are 
 """
 from nicegui import ui
 
-# What the browser tells about an event. For a click: where in the element it was, from 0 to 1
+# What the browser tells about an event. For a click: where in the element it was, from 0 to 1. With a key: the middle
 TELLS = {
-    'click': '(e) => { const r = e.currentTarget.getBoundingClientRect(); emit((e.clientX - r.left) / r.width) }',
+    'click': '(e) => { const r = e.currentTarget.getBoundingClientRect(); emit(e.detail ? (e.clientX - r.left) / r.width : .5) }',
     'change': '(e) => emit(e.target.value)',
     'dragstart': '(e) => { e.dataTransfer.setData("text", ""); emit(0) }',
     'dragover': '(e) => e.preventDefault()',

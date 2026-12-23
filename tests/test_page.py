@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from http.client import HTTPConnection
 from pathlib import Path
@@ -18,6 +19,7 @@ from nicegui.events import GenericEventArguments, handle_event
 from nicegui.testing import user_simulation
 
 from conftest import write_config
+from fake_session import write_session
 from pipeline import runner
 from pipeline.gui import page
 from pipeline.utils import STEPS, load_config
@@ -301,6 +303,7 @@ def test_a_sort_that_fails_or_no_longer_fits(finished, sessions, monkeypatch):
         await window.click('ProbeA, sort: done')
         await window.click('Run again')
         await window.see('This replaces the sort')
+        assert (await window.see('Replace', 'button')).props['disabled']        # for a moment, or a double click would do it
         assert runner.line() == []
         await window.click('Replace')
         await window.click('1 problem', seconds=60)
@@ -315,9 +318,122 @@ def test_a_sort_that_fails_or_no_longer_fits(finished, sessions, monkeypatch):
         await window.see('Replace the sort of ProbeB?')
         await window.click('Keep both')
         await window.see('All done', seconds=60)
-        assert says(finished)['run_name'] == 'test-2' and sort.stat().st_mtime_ns == before
-        assert (finished / 'local' / 'test-2' / 'ProbeB' / 'kilosort' / 'spike_times.npy').exists()
+        new = load_config(finished / 'test_run2.yaml')
+        assert new['run_name'] == 'test_run2' and new['session_paths'] == sessions[:1] and sort.stat().st_mtime_ns == before
+        assert (finished / 'local' / 'test_run2' / 'ProbeB' / 'kilosort' / 'spike_times.npy').exists()
+        assert says(finished)['run_name'] == 'Test' and says(finished)['session_paths'] == sessions      # as it was when it ran
     on_page(finished, steps)
+
+
+def test_an_answer_counts_only_for_what_was_asked(finished, sessions):
+    async def steps(window):
+        await window.click('', 'button.rh', title=sessions[0])
+        await window.click('Leave out')
+        await window.click('Continue')
+        await window.see('Replace the sort of ProbeA, ProbeB?')
+        await window.click('Undo')
+        await window.see('All done')
+        assert not window.find('Replace the sort')
+        await window.click('test', aria_expanded='false')
+        await window.type('Name', 'another')
+        await window.see('so this session keeps its name', 'p.toast')
+        assert says(finished)['run_name'] == 'Test' and runner.line() == []
+    on_page(finished, steps)
+
+
+def test_only_what_is_missing_is_done_again(tmp_path, sessions, monkeypatch):
+    """Your work in phy stays in every shank that was sorted, also if the config says overwrite: True."""
+    monkeypatch.setenv('KILOSORT_FAILS_FOR', 'shank_1')
+    folder = tmp_path / 'new'
+    write_config(folder, sessions, probe_filter=['ProbeB'], per_shank=True, overwrite=True)
+    mine = folder / 'local' / 'test' / 'ProbeA' / 'kilosort' / 'shank_0' / 'cluster_group.tsv'
+
+    async def steps(window):
+        await window.click('Start')
+        await window.see('1 problem', seconds=60)
+        mine.write_text(mine.read_text() + '99\tgood\n')
+        monkeypatch.delenv('KILOSORT_FAILS_FOR')
+        await window.click('ProbeA, sort: failed')
+        await window.click('Run again')
+        await window.see('All done', seconds=60)
+        await window.click('ProbeA, copy: done')
+        await window.click('Run again')
+        await window.until(lambda: [run['again'] for run in runner.line() if run['state'] == 'done'][-1:] == [[['copy', 'ProbeA']]], 60)
+        assert '99\tgood' in mine.read_text()
+    on_page(folder, steps)
+
+
+# ── A slow server ─────────────────────────────────────────────
+
+def test_a_click_belongs_to_the_session_where_it_was_made(tmp_path, sessions, monkeypatch):
+    """The page can still be busy with one session when you go on to the next."""
+    folder = tmp_path / 'new'
+    texts = [write_config(folder, sessions, run_name=name).rename(folder / f'{name}.yaml').read_text(encoding='utf-8') for name in ('second', 'first')]
+    os.utime(folder / 'second.yaml', (1, 1))
+    slow = page.look.look
+    monkeypatch.setattr(page.look, 'look', lambda *args: time.sleep(.5) or slow(*args))
+
+    async def steps(window):
+        await window.click('Join', 'button.sh')
+        await window.click('2500')
+        await window.click('ProbeB', 'button.sw')
+        await window.click('Start')
+        await window.click('first', aria_expanded='false')
+        await window.click('second', aria_current='false')
+        await window.until(lambda: runner.line())
+        await window.see('second', aria_expanded='false')
+        first = load_config(folder / 'first.yaml')
+        assert first['target_fs'] == 2500 and first['probe_filter'] == ['ProbeB'] and [run['name'] for run in runner.line()] == ['first']
+        assert (folder / 'second.yaml').read_text(encoding='utf-8') == texts[0]
+        await window.see('Start')
+        await window.until(lambda: runner.line()[0]['state'] == 'done', 60)
+    on_page(folder, steps, '/?run=first.yaml')
+
+
+def test_a_server_that_does_not_answer(tmp_path, sessions, monkeypatch):
+    """It stops one session, and not the page."""
+    folder, answer, real = tmp_path / 'new', threading.Event(), page.look.look
+    for name in ('good', 'bad'):
+        write_config(folder, sessions, run_name=name).rename(folder / f'{name}.yaml')
+    monkeypatch.setattr(page, 'PATIENCE', .3)
+    monkeypatch.setattr(page.look, 'look', lambda path, line: path.stem == 'bad' and answer.wait(60) or real(path, line))
+
+    async def steps(window):
+        try:
+            await window.see('Waiting for the server', 'p.toast')
+            await window.click('bad', aria_expanded='false')
+            await window.click('good', aria_current='false')
+            await window.click('Start')
+            await window.see('Stop')
+            await window.click('Stop')
+            await window.until(lambda: [run['state'] for run in runner.line()] == ['stopped'], 60)
+        finally:
+            answer.set()
+        await asyncio.sleep(.5)
+        assert window.find('good', aria_expanded='false')
+    on_page(folder, steps, '/?run=bad.yaml')
+
+
+def test_a_probe_that_is_gone_while_its_panel_is_open(tmp_path, sessions):
+    write_session(tmp_path / 'other', probes=['ProbeA', 'Probe7'])
+    write_config(tmp_path / 'new', [sessions[0], str(tmp_path / 'other')])
+
+    async def steps(window):
+        await window.click('Probe7', 'button.nm')
+        await window.see('8 contacts')
+        await window.click('', 'button.rh', title=str(tmp_path / 'other'))
+        await window.click('Leave out')
+        await window.until(lambda: len(window.find('', 'button.rh')) == 1)
+        await window.see('This probe is in none of the recordings')
+        await window.click('Undo')
+        await window.see('8 contacts')
+    on_page(tmp_path / 'new', steps)
+
+
+def test_nothing_waits_for_ever():
+    """Python loses this one error between a thread and the page."""
+    with pytest.raises(RuntimeError, match='missing'):
+        asyncio.run(page.aside(page.DEEDS, lambda: next(iter(()))))
 
 
 def test_the_command(finished):

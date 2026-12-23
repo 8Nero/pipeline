@@ -7,7 +7,7 @@ line.className = 'cross'
 
 // How far down a plot is under the pointer, from 0 to 1. The points of its line are 0 to 1000 across and 0 to 100 down
 const downAt = (path, x) => {
-  const points = path.getAttribute('d').match(/-?[\d.]+/g).map(Number)
+  const points = path.getAttribute('d').replaceAll('h0', '').match(/-?[\d.]+/g).map(Number)
   let best = 0
   for (let i = 0; i < points.length; i += 2) if (Math.abs(points[i] - x) < Math.abs(points[best] - x)) best = i
   return points[best + 1] / 100
