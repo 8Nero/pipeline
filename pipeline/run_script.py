@@ -7,23 +7,16 @@ matplotlib.use('Agg')
 from loguru import logger
 
 from . import operations
-from .utils import ADC, check_gpu, copy_to_remote, probe_label, setup_pipeline
-
-# The steps of a run, each with the steps that must have worked before for the same probe
-STEPS = {
-    'sync': [],
-    'join': [],
-    'sort': ['join'],
-    'align': ['sync', 'sort'],
-    'copy': ['sync', 'join', 'sort', 'align'],
-}
+from .probe import list_probes
+from .status import check_sorts, table
+from .utils import STEPS, check_gpu, copy_to_remote, has_step, load_config, probe_label, setup_logger, setup_pipeline
 
 
 def plan(names: list[str], steps: list[str]) -> list[tuple[str, str]]:
     """The jobs of a run in their order: sync and join for all probes, then one probe after the other to the end."""
     jobs = [(step, name) for step in ('sync', 'join') for name in names]
     jobs += [(step, name) for name in names for step in ('sort', 'align', 'copy')]
-    return [(step, name) for step, name in jobs if step in steps and not (name == ADC and step in ('sort', 'align'))]
+    return [(step, name) for step, name in jobs if step in steps and has_step(name, step)]
 
 
 def run(jobs: list[tuple[str, str]], config: dict) -> dict[tuple[str, str], str]:
@@ -53,13 +46,20 @@ def main():
                         help=f"run only these steps: {', '.join(STEPS)}")
     parser.add_argument('--probes', nargs='+', metavar='NAME',
                         help="run only these probes, for example: ProbeA ADC")
+    parser.add_argument('--status', action='store_true', help="only show how far every probe is")
     parser.add_argument('--debug', action='store_true')
     args = parser.parse_args()
+
+    if args.status:
+        setup_logger(debug=args.debug)
+        sys.stdout.reconfigure(errors='backslashreplace')       # Windows cannot write every character into a file
+        print(table(load_config(args.config)))
+        return
 
     config = setup_pipeline(args.config, debug=args.debug)
     steps = args.only or [step for step in STEPS if step != 'copy' or config.get('remote_output') is not None]
 
-    found = operations.list_probes(config)
+    found = list_probes(config)
     labels = {probe_label(name): name for name in found}
     unknown = [p for p in args.probes or [] if p not in labels and p not in found]
     if unknown:
@@ -71,6 +71,12 @@ def main():
         parser.error("nothing to do for these steps and probes")
     if config.get('copy_mode') == 'prompt':
         jobs.sort(key=lambda job: job[0] == 'copy')     # it waits for an answer, so nothing may come after it
+    try:
+        for step, name in jobs:
+            check_sorts(step, name, config)     # better now than after hours of sorting another probe
+    except ValueError as exc:
+        logger.error(exc)
+        sys.exit(1)
     if 'sort' in steps:
         check_gpu()
 
@@ -90,7 +96,7 @@ def main():
             local_path=config['local_output'],
             remote_path=config['remote_output'],
             overwrite_mode=config['copy_mode'],
-            skip=operations.list_probes({**config, 'probe_filter': None}),
+            skip=list_probes({**config, 'probe_filter': None}),
         )
     if failed:
         sys.exit(1)

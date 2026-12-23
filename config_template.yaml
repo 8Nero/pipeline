@@ -11,7 +11,7 @@ copy_mode: 'newer'                  # 'newer', 'prompt', 'all', 'skip-all'
 copy_joined: True                   # False: the joined recordings of the probes stay on this computer
 target_fs: 1250.0                   # EEG downsampling (Hz)
 verbose: True
-overwrite: False
+overwrite: False                    # True: make everything again, also a sort with your work in phy
 # SpikeInterface arguments for concatenation, EEG downsampling
 job_kwargs:
   n_jobs: 4

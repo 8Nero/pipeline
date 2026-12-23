@@ -21,4 +21,5 @@ def run_kilosort(settings, probe, filename, results_dir, device, verbose_console
     seed = [ord(c) for c in '/'.join(results_dir.parts[-3:])]
     np.save(results_dir / 'spike_times.npy', np.sort(np.random.default_rng(seed).integers(0, samples, 500)))
     np.save(results_dir / 'spike_clusters.npy', np.zeros(500, 'int32'))
+    (results_dir / 'kilosort4.log').write_text(f"kilosort.run_kilosort INFO     N samples: {samples}\n")
     (results_dir / 'params.py').write_text(f"dat_path = r'{filename}'\nsample_rate = {settings['fs']}\n")

@@ -1,9 +1,11 @@
-import os
+import json
+import platform
 import sys
 import yaml
 import shutil
 import time
-from functools import wraps
+from functools import cache, wraps
+from importlib import metadata
 
 import numpy as np
 from pathlib import Path
@@ -13,6 +15,19 @@ from loguru import logger
 import spikeinterface as si
 
 ADC = 'OneBox-ADC'
+
+# The steps of a run, each with the steps that must have worked before for the same probe
+STEPS = {
+    'sync': [],
+    'join': [],
+    'sort': ['join'],
+    'align': ['sync', 'sort'],
+    'copy': ['sync', 'join', 'sort', 'align'],
+}
+
+def has_step(name: str, step: str) -> bool:
+    """The ADC has nothing to sort."""
+    return name != ADC or step not in ('sort', 'align')
 
 
 def format_duration(seconds: float) -> str:
@@ -79,16 +94,6 @@ def timed(fn):
         return result
     return wrapper
 
-def operation(fn):
-    """Decorator for a function that does one operation on one probe: logs under both names and says how long it took."""
-    @wraps(fn)
-    def wrapper(name: str, config: dict) -> None:
-        with logger.contextualize(stage=fn.__name__, probe=probe_label(name)):
-            t0 = time.perf_counter()
-            fn(name, config)
-            logger.success(f"Done in {format_duration(time.perf_counter() - t0)}")
-    return wrapper
-
 def log_rec(rec: si.BaseRecording):
     """Log recording summary: samples, size, channels, time range, duration."""
     n_samples = rec.get_total_samples()
@@ -118,23 +123,30 @@ def log_residuals(residuals: np.ndarray):
     if np.max(abs_res) > 0.01:
         logger.warning(f"large residual: {format_duration(np.max(abs_res))}")
 
-def log_header():
-    """Log the computer and the versions. Does not import Kilosort for that, because it takes seconds."""
-    import platform
-    from importlib.metadata import PackageNotFoundError, version
-
-    def version_of(package):
+@cache
+def versions() -> dict[str, str]:
+    """The versions that can make a difference to results. Does not import Kilosort for that, because it takes seconds."""
+    found = {}
+    for package in ('pipeline', 'spikeinterface', 'kilosort', 'torch'):
         try:
-            return version(package)
-        except PackageNotFoundError:
-            return "not installed"
+            found[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            found[package] = 'not installed'
+    try:
+        source = json.loads(metadata.distribution('pipeline').read_text('direct_url.json') or '{}')
+    except metadata.PackageNotFoundError:
+        source = {}
+    if commit := source.get('vcs_info', {}).get('commit_id'):       # installed from GitHub
+        found['pipeline'] += f' ({commit[:7]})'
+    return found
 
+def log_header():
+    """Log the computer and the versions."""
     with logger.contextualize(stage="env"):
-        logger.debug(f"Computer:        {platform.node()}")
-        logger.debug(f"Python:          {platform.python_version()}")
-        logger.debug(f"SpikeInterface:  {version_of('spikeinterface')}")
-        logger.debug(f"Kilosort4:       {version_of('kilosort')}")
-        logger.debug(f"PyTorch:         {version_of('torch')}")
+        logger.debug(f"{'Computer:':<16} {platform.node()}")
+        logger.debug(f"{'Python:':<16} {platform.python_version()}")
+        for package, version in versions().items():
+            logger.debug(f"{package + ':':<16} {version}")
 
 def check_gpu():
     """Log the GPU, or warn before a sort that there is none."""
@@ -250,6 +262,21 @@ def _copy_with_retry(src: Path, dst: Path, retries: int = 3, backoff: float = 2.
                 raise
 
 
+def patiently(action):
+    """Try again for a second. On Windows a file cannot be replaced or deleted at the moment when someone else reads it."""
+    for _ in range(20):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(0.05)
+    return action()
+
+
+def files_in(folder: Path, skip: list[str] | tuple[str, ...] = ()) -> list[Path]:
+    """All files in a folder. skip: files and folders in it to leave out, such as 'concat' or 'status/copy.json'."""
+    return [f for f in folder.rglob('*') if f.is_file() and not any(f.is_relative_to(folder / s) for s in skip)]
+
+
 def copy_to_remote(
     local_path: Path,
     remote_path: Path,
@@ -268,7 +295,7 @@ def copy_to_remote(
             - 'skip-all': Skip all existing files
             - 'newer': Only overwrite if local file is newer than remote
         retries: Number of retry attempts per file on network errors.
-        skip: Names of files and folders directly in local_path to leave out.
+        skip: Files and folders in local_path to leave out.
 
     Returns:
         The overwrite mode for the next call: an answer of 'all' or 'skip-all' counts from then on.
@@ -279,7 +306,7 @@ def copy_to_remote(
     remote_path.mkdir(parents=True, exist_ok=True)
 
     # Collect files and total size for progress reporting
-    files = [f for f in local_path.rglob('*') if f.is_file() and f.relative_to(local_path).parts[0] not in skip]
+    files = files_in(local_path, skip)
     total_size = sum(f.stat().st_size for f in files)
     log.info(f"Found {len(files)} files ({format_size(total_size)})")
 

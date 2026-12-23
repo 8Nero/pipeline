@@ -8,14 +8,14 @@ They are linked only by files, all in {local_output}/{run_name}/{probe}/:
     align       kilosort/, sync_map.npy           adc_spike_times.npy
     copy        everything of the probe           the same folder on remote storage
 
-The ADC has no sort and no align.
+The ADC has no sort and no align. Each job also keeps a status file, see status.py.
 """
-from .probe import Probe, get_streams, is_joined, plot_sync_drift
-from .sort import is_sorted
-from .utils import ADC, copy_to_remote, format_unit, operation, timed
-from .decimation import DecimatedRecording
+from .probe import Probe, is_joined, plot_sync_drift, same_data, to_adc_time
+from .sort import FAILED, is_sorted, kilosort_fs
+from .status import left_out, operation, sort_results
+from .utils import ADC, copy_to_remote, format_unit, patiently, timed
+from .decimation import decimate, is_decimated
 
-import re
 import subprocess
 import sys
 import numpy as np
@@ -25,23 +25,14 @@ from pathlib import Path
 import spikeinterface as si
 
 from loguru import logger
-from scipy.interpolate import make_interp_spline
 
 def interpolate(spike_times, sync_map, output_file):
     log = logger.bind(stage="interp")
-    spl = make_interp_spline(sync_map[:, 0], sync_map[:, 1], k=1)
-    adc_spike_times = spl(spike_times)
-    np.save(output_file, adc_spike_times)
+    part_file = Path(output_file).with_suffix('.part')
+    with open(part_file, 'wb') as file:
+        np.save(file, to_adc_time(spike_times, sync_map))
+    patiently(lambda: part_file.replace(output_file))
     log.info(f"{spike_times.shape[0]} spikes → {Path(output_file).name}")
-
-def list_probes(config: dict) -> list[str]:
-    """Names of the probes and the ADC in the sessions, without those in probe_filter."""
-    names = []
-    for session_path in config['session_paths']:
-        for name in get_streams(session_path):
-            if name not in names and name not in (config.get('probe_filter') or []):
-                names.append(name)
-    return names
 
 def load_probe(name: str, config: dict) -> Probe:
     """One probe, or the ADC, with all its recordings and sync pulses. Read once and then kept."""
@@ -62,16 +53,13 @@ def downsample(
     log = logger.bind(stage="eeg")
 
     eeg_file = Path(output_file)
-    if eeg_file.exists() and not config['overwrite']:
+    if is_decimated(eeg_file, [rec], config['target_fs']):
         log.info(f"EEG file already exists: {eeg_file}")
         return
-    
-    fs = rec.get_sampling_frequency()
-    decimation_factor = int(fs / config['target_fs'])
-    actual_fs = fs / decimation_factor
-    
-    log.info(f"{format_unit(fs, 'Hz')} → {format_unit(actual_fs, 'Hz')} (factor={decimation_factor})")
-    dec_rec = DecimatedRecording(rec, decimation_factor)
+
+    dec_rec = decimate(rec, config['target_fs'])
+    fs, actual_fs = rec.get_sampling_frequency(), dec_rec.get_sampling_frequency()
+    log.info(f"{format_unit(fs, 'Hz')} → {format_unit(actual_fs, 'Hz')} (factor={round(fs / actual_fs)})")
 
     # Gets its real name at the end: the file has its full size from the start, so half a file would look finished
     part_file = eeg_file.with_suffix('.part')
@@ -116,31 +104,31 @@ def join(name: str, config: dict) -> None:
     """Join all recordings of a probe into one file. With target_fs also decimate it for the EEG."""
     probe = load_probe(name, config)
     output_dir = config['local_output'] / name
-    rec = probe.concat(
-        output_dir=output_dir / 'concat',
-        verbose=config['verbose'],
-        overwrite=config['overwrite'],
-        **config['job_kwargs']
-        )
+    concat_dir, eeg_file, geometry_file = output_dir / 'concat', output_dir / 'eeg.dat', output_dir / 'probe_geometry.png'
+
+    if is_joined(concat_dir) and same_data(concat_dir, probe.recordings):
+        logger.info(f"Already joined: {concat_dir}")
+        rec = si.load(concat_dir)
+    else:
+        if concat_dir.exists() and not config['overwrite']:
+            logger.warning("The joined file is unfinished or holds other recordings, so it is made again")
+        for file in (eeg_file, geometry_file):      # belong to the old one
+            file.unlink(missing_ok=True)
+        rec = probe.concat(output_dir=concat_dir, verbose=config['verbose'], **config['job_kwargs'])
+
     if name != ADC:
-        probe.save_geometry(output_dir / 'probe_geometry.png')
+        probe.save_geometry(geometry_file)
         if config.get('target_fs') is not None:
-            downsample(rec, output_dir / 'eeg.dat', config)
+            downsample(rec, eeg_file, config)
 
 @operation
 def sort(name: str, config: dict) -> None:
     """Sort the joined recording of a probe with Kilosort, in a process of its own."""
-    concat_dir = config['local_output'] / name / 'concat'
-    if not is_joined(concat_dir):
-        raise FileNotFoundError(f"No joined recording in {concat_dir}")
-
-    cmd = [sys.executable, '-m', 'pipeline.sort', str(concat_dir)]
+    cmd = [sys.executable, '-m', 'pipeline.sort', str(config['local_output'] / name / 'concat')]
     if config.get('per_shank'):
         cmd.append('--per-shank')
     if config.get('verbose'):
         cmd.append('--verbose')
-    if config.get('overwrite'):
-        cmd.append('--overwrite')
     if config.get('openblas_threads') is not None:
         cmd.extend(['--openblas-threads', str(config['openblas_threads'])])
 
@@ -150,9 +138,14 @@ def sort(name: str, config: dict) -> None:
 
     logger.info(f"Running Kilosort, its log is {log_file}")
     logger.debug(f"  cmd: {' '.join(cmd)}")
+    old_size = log_file.stat().st_size if log_file.exists() else 0
     result = subprocess.run(cmd)
     if result.returncode != 0:
-        raise RuntimeError(f"Kilosort failed, see {log_file}")
+        new_text = log_file.read_bytes()[old_size:].decode('utf-8', 'replace') if log_file.exists() else ''
+        why = new_text.rpartition(FAILED)[2].strip() if FAILED in new_text else f"exit code {result.returncode}"
+        raise RuntimeError(f"Kilosort failed: {why} (see {log_file})")
+    for results_dir in sort_results(name, config):
+        (results_dir / 'params.old').unlink(missing_ok=True)
 
 @operation
 def align(name: str, config: dict) -> None:
@@ -160,29 +153,18 @@ def align(name: str, config: dict) -> None:
     output_dir = config['local_output'] / name
     sync_map = np.load(output_dir / 'sync_map.npy')
 
-    kilosort_dir = output_dir / 'kilosort'
-    if config.get('per_shank'):
-        results = {d: d.name.replace('shank', 'adc_spike_times') + '.npy' for d in sorted(kilosort_dir.glob('shank_*'))}
-    else:
-        results = {kilosort_dir: 'adc_spike_times.npy'}
+    results = sort_results(name, config)
+    if not any(is_sorted(d) for d in results):
+        raise FileNotFoundError(f"No Kilosort results in {output_dir / 'kilosort'}")
 
-    finished = [d for d in results if is_sorted(d)]
-    if not finished:
-        raise FileNotFoundError(f"No Kilosort results in {kilosort_dir}")
-
-    for results_dir, output_name in results.items():
-        if results_dir not in finished:
+    for results_dir, output_file in results.items():
+        if not is_sorted(results_dir):
             logger.warning(f"No Kilosort results in {results_dir}")
             continue
         spike_samples = np.load(results_dir / 'spike_times.npy').squeeze()
         interpolate(spike_samples/kilosort_fs(results_dir),
-                    output_file=output_dir / output_name,
+                    output_file=output_file,
                     sync_map=sync_map)
-
-def kilosort_fs(results_dir: Path) -> float:
-    """Sampling frequency of a sort, from the params.py that Kilosort writes for phy."""
-    params = (results_dir / 'params.py').read_bytes()
-    return float(re.search(rb'^sample_rate\s*=\s*(\S+)', params, re.MULTILINE)[1])
 
 @operation
 def copy(name: str, config: dict) -> None:
@@ -193,13 +175,10 @@ def copy(name: str, config: dict) -> None:
     if not local_dir.is_dir():
         raise FileNotFoundError(f"Nothing to copy, there is no {local_dir}")
 
-    # The joined ADC is small and holds the analog inputs, so it always goes along
-    leave_joined = name != ADC and not config.get('copy_joined', True)
-
     # In prompt mode, an answer of "all" or "skip-all" also counts for the probes that follow
     config['copy_mode'] = copy_to_remote(
         local_path=local_dir,
         remote_path=config['remote_output'] / name,
         overwrite_mode=config['copy_mode'],
-        skip=['concat'] if leave_joined else [],
+        skip=left_out(name, config),
         )

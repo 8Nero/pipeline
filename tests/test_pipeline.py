@@ -2,66 +2,13 @@
 
     uv run --with pytest pytest
 """
-import os
-import sys
-from pathlib import Path
-
 import numpy as np
-import pytest
-import yaml
 
+from conftest import pipe, results, write_config
 from fake_session import write_session
 from pipeline import run_script
 from pipeline.operations import join
 from pipeline.utils import load_config
-
-HERE = Path(__file__).parent
-os.environ['PYTHONPATH'] = os.pathsep.join([str(HERE / 'stand_in'), str(HERE.parent)])     # for the sort process
-
-
-@pytest.fixture(scope='session')
-def sessions(tmp_path_factory):
-    """Two recordings of ProbeA, ProbeB and the ADC."""
-    folder = tmp_path_factory.mktemp('raw')
-    for i in range(2):
-        write_session(folder / f'recording_{i}', seed=i)
-    return [str(folder / 'recording_0'), str(folder / 'recording_1')]
-
-
-@pytest.fixture(scope='session')
-def full(tmp_path_factory, sessions):
-    """The folder of one complete run."""
-    folder = tmp_path_factory.mktemp('full')
-    assert pipe(write_config(folder, sessions)) == 0
-    return folder
-
-
-def write_config(folder, sessions, **changes):
-    config = {
-        'run_name': 'Test', 'session_paths': sessions, 'target_fs': 1250.0, 'copy_mode': 'newer',
-        'local_output': str(folder / 'local'), 'remote_output': str(folder / 'remote'),
-        'verbose': False, 'overwrite': False, 'per_shank': False,
-        'job_kwargs': {'n_jobs': 1, 'chunk_duration': '2s', 'progress_bar': False},
-    }
-    folder.mkdir(exist_ok=True)
-    (folder / 'config.yaml').write_text(yaml.safe_dump({**config, **changes}, allow_unicode=True), encoding='utf-8')
-    return folder / 'config.yaml'
-
-
-def pipe(config, *options):
-    """The command `pipe config.yaml --options`. Returns its exit code."""
-    sys.argv = ['pipe', str(config), *options]
-    try:
-        run_script.main()
-    except SystemExit as stop:
-        return stop.code
-    return 0
-
-
-def results(folder):
-    """Every result below the folder with its content."""
-    return {p.relative_to(folder).as_posix(): p.read_bytes()
-            for p in folder.rglob('*') if p.suffix in ('.npy', '.dat', '.raw', '.png')}
 
 
 def test_spikes_get_the_right_adc_time(full):
@@ -132,9 +79,11 @@ def test_each_shank_is_a_sort_of_its_own(sessions, tmp_path, monkeypatch):
 
 
 def test_a_broken_off_join_starts_again(full, sessions, tmp_path):
+    """Half a joined file has its full size already, only binary.json is missing."""
     config, probe = write_config(tmp_path, sessions), tmp_path / 'local' / 'test' / 'ProbeA'
+    joined = (full / 'local' / 'test' / 'ProbeA' / 'concat' / 'traces_cached_seg0.raw').read_bytes()
     (probe / 'concat').mkdir(parents=True)
-    (probe / 'concat' / 'traces_cached_seg0.raw').write_bytes(bytes(1000))
+    (probe / 'concat' / 'traces_cached_seg0.raw').write_bytes(joined[:-1000] + bytes(1000))
     (probe / 'eeg.part').write_bytes(bytes(1000))
     assert pipe(config, '--only', 'sort', '--probes', 'ProbeA') == 1
     assert pipe(config, '--only', 'join', '--probes', 'ProbeA') == 0

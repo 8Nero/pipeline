@@ -1,4 +1,6 @@
-from spikeinterface.core import BaseRecording, BaseRecordingSegment
+from pathlib import Path
+
+from spikeinterface.core import BaseRecording, BaseRecordingSegment, concatenate_recordings
 
 
 class DecimatedRecordingSegment(BaseRecordingSegment):
@@ -47,3 +49,12 @@ class DecimatedRecording(BaseRecording):
     
     def __repr__(self):
         return f"DecimatedRecording({self._parent}, factor={self._factor})"
+
+
+def decimate(rec: BaseRecording, target_fs: float) -> DecimatedRecording:
+    """Bring a recording down to about target_fs, or a little more."""
+    return DecimatedRecording(rec, int(rec.get_sampling_frequency() / target_fs))
+
+def is_decimated(file: Path, recordings: list[BaseRecording], target_fs: float) -> bool:
+    """Whether a file holds all these recordings at this rate. With another rate it has another size."""
+    return file.exists() and file.stat().st_size == decimate(concatenate_recordings(recordings), target_fs).get_total_memory_size()

@@ -4,13 +4,29 @@
 """
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
+
+
+FAILED = 'Failed: '     # begins the last line of the log if something went wrong
 
 
 def is_sorted(results_dir: Path) -> bool:
     """Whether a sort is complete. Kilosort writes params.py after all the other results."""
     return (results_dir / 'spike_times.npy').exists() and (results_dir / 'params.py').exists()
+
+
+def kilosort_fs(results_dir: Path) -> float:
+    """Sampling frequency of a sort, from the params.py that Kilosort writes for phy."""
+    params = (results_dir / 'params.py').read_bytes()
+    return float(re.search(rb'^sample_rate\s*=\s*(\S+)', params, re.MULTILINE)[1])
+
+def sorted_samples(results_dir: Path) -> int | None:
+    """Length of the recording that was sorted, from Kilosort's own log. Older versions do not write it down."""
+    log_file = results_dir / 'kilosort4.log'
+    found = re.search(rb'N samples: (\d+)', log_file.read_bytes()) if log_file.exists() else None
+    return int(found[1]) if found else None
 
 
 def main():
@@ -91,12 +107,13 @@ def main():
                 verbose_console=args.verbose,
                 shank_idx=shank,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception(f"Sorting failed: {shank_dir}")
-            failed.append(str(shank_dir))
+            why = f"{type(exc).__name__}: {str(exc).partition('\n')[0]}"
+            failed.append(why if shank is None else f"shank {shank}, {why}")
 
     if failed:
-        logger.error(f"Failed: {', '.join(failed)}")
+        logger.error(FAILED + '; '.join(failed))
         sys.exit(1)
     logger.info("Sorting complete")
 

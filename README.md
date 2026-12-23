@@ -61,6 +61,48 @@ pipe /path/to/config.yaml --only sync
 pipe /path/to/config.yaml --only sort align --probes ProbeA
 ```
 
+### How Far a Run Is
+
+```bash
+pipe /path/to/config.yaml --status
+```
+
+```text
+my_session
+
+        sync  join  sort     align  copy
+ADC     done  done                  done
+ProbeA  done  done  done     done   out of date
+ProbeB  done  done  running  -      -
+
+ProbeA copy  out of date: kilosort/cluster_group.tsv is not on the server
+ProbeB sort  running: started on RIG-1, 2026-12-23 14:05
+```
+
+This only looks, so it also works while the pipeline runs.
+
+| Word | Meaning |
+| --- | --- |
+| `done` | the results are there and fit the config |
+| `out of date` | the recordings, a setting or a file has changed since then |
+| `failed` | the reason is below the table |
+| `stopped` | by Ctrl+C, a crash or a power cut |
+| `removed` | it was done, but the files are gone |
+| `done*` | made before there were status files, so its settings are unknown |
+| `-` | not done yet |
+
+### When Something Changes
+
+Change the config and run it again. With the same `run_name`:
+
+| Change | The next run |
+| --- | --- |
+| recordings added, removed or in another order | makes everything again. If there is a sort already, it stops and changes nothing, because your work in phy may be in it. To keep that sort, change `run_name`. To replace it, set `overwrite: True` for one run |
+| `target_fs` | makes only the EEG again |
+| `per_shank` | sorts again and keeps the other sort next to it |
+
+If the sort that should replace an old one fails early, the old one is still there: rename `kilosort/params.old` to `params.py`.
+
 ### On Several Workstations
 
 Give each workstation its own probes. They use the same `run_name` and the same `remote_output`, and one of them also does the ADC:
@@ -69,6 +111,8 @@ Give each workstation its own probes. They use the same `run_name` and the same 
 pipe /path/to/config.yaml --probes ProbeA ADC     # workstation 1
 pipe /path/to/config.yaml --probes ProbeB         # workstation 2
 ```
+
+`--status` looks on the server for probes that are not on this computer, so every workstation shows what the others have copied.
 
 ### Configuration
 
@@ -87,7 +131,7 @@ copy_mode: 'newer'                  # 'newer', 'prompt', 'all', 'skip-all'
 copy_joined: True                   # False: the concatenated recordings of the probes stay on this computer
 target_fs: 1250.0                   # Target EEG sampling frequency (Hz)
 verbose: True
-overwrite: False
+overwrite: False                    # True: make everything again, also a sort with your work in phy
 # SpikeInterface concatenation arguments
 job_kwargs:
   n_jobs: 4
@@ -117,7 +161,8 @@ The following tree shows the main outputs from a typical run; SpikeInterface and
 │   ├── sync_map.npy                # [N × 2] array of [probe_time_s, adc_time_s] pairs
 │   ├── sync_drift.png              # Clock drift visualization
 │   ├── adc_spike_times.npy         # Spike times interpolated to the ADC time base
-│   └── kilosort/                   # Kilosort4 outputs
+│   ├── kilosort/                   # Kilosort4 outputs
+│   └── status/                     # One file per step: how it went, recordings, settings, versions
 ├── ProbeB/
 │   └── ...
 └── OneBox-ADC/
@@ -141,7 +186,7 @@ See the [tutorial notebook](tutorial.ipynb) for a detailed walkthrough.
 
 ## Tests
 
-The tests run the pipeline on a small fake session in about a minute. They need no GPU, because a stand-in takes the place of Kilosort4.
+The tests run the pipeline on small fake sessions in a minute or two. They need no GPU, because a stand-in takes the place of Kilosort4.
 
 ```bash
 uv run --with pytest pytest

@@ -11,9 +11,10 @@ from loguru import logger
 
 from probeinterface.plotting import plot_probe
 from open_ephys.analysis.session import Session
+from scipy.interpolate import make_interp_spline
 from scipy.signal import find_peaks
 
-from .utils import timed, probe_label, format_duration, log_rec, log_events, log_residuals, format_ttl
+from .utils import timed, patiently, probe_label, format_duration, log_rec, log_events, log_residuals, format_ttl
 
 @cache
 def get_streams(session_path: str) -> dict[str, str]:
@@ -25,9 +26,49 @@ def get_streams(session_path: str) -> dict[str, str]:
             streams.setdefault(stream_name.split('.')[-1], stream_id)
     return streams
 
+def list_probes(config: dict) -> list[str]:
+    """Names of the probes and the ADC in the sessions, without those in probe_filter."""
+    names = []
+    for session_path in config['session_paths']:
+        for name in get_streams(session_path):
+            if name not in names and name not in (config.get('probe_filter') or []):
+                names.append(name)
+    return names
+
+def can_read(config: dict) -> bool:
+    """Whether all sessions can be reached from here."""
+    return all(Path(path).exists() for path in config['session_paths'])
+
+def read_recordings(name: str, config: dict) -> list[tuple[str, si.BaseRecording]]:
+    """All recordings of a probe, or of the ADC, each with the name of its session."""
+    recordings = [(Path(path).name, read_recording(path, name)) for path in config['session_paths']]
+    return [(session, rec) for session, rec in recordings if rec is not None]
+
+@cache
+def read_recording(session_path: str, name: str) -> si.BaseRecording | None:
+    """One probe, or the ADC, in one session. None if it is not in there."""
+    stream_id = get_streams(session_path).get(name)     # the same probe can have another ID in another session
+    return None if stream_id is None else se.read_openephys(session_path, stream_id=stream_id)
+
 def is_joined(concat_dir: Path) -> bool:
     """Whether a joined recording is complete. SpikeInterface writes binary.json after the last sample."""
     return (concat_dir / 'traces_cached_seg0.raw').exists() and (concat_dir / 'binary.json').exists()
+
+def same_data(concat_dir: Path, recordings: list[si.BaseRecording]) -> bool:
+    """Whether a joined recording holds these recordings in this order. Compares the lengths and the first 10 ms of each."""
+    file = concat_dir / 'traces_cached_seg0.raw'
+    if file.stat().st_size != sum(rec.get_total_memory_size() for rec in recordings):
+        return False
+    start = 0
+    with open(file, 'rb') as joined:
+        for rec in recordings:
+            for i in range(rec.get_num_segments()):
+                first = rec.get_traces(i, 0, min(rec.get_num_samples(i), 300)).tobytes()
+                joined.seek(start)
+                if joined.read(len(first)) != first:
+                    return False
+                start += rec.get_memory_size(i)
+    return True
 
 class Probe:
     """Probe with multi-session recordings and synchronization events."""
@@ -51,13 +92,10 @@ class Probe:
                 logger.info('-' * 80)
                 logger.info(f"{Path(session_path).name}")
 
-                # The same probe can have another ID in another session
-                stream_id = get_streams(session_path).get(self.name)
-                if stream_id is None:
+                rec = read_recording(session_path, self.name)
+                if rec is None:
                     logger.warning(f"{probe_label(self.name)} is not in this session")
                     continue
-
-                rec = se.read_openephys(session_path, stream_id=stream_id)
                 self.recordings.append(rec)
                 
                 log_rec(rec)
@@ -190,31 +228,21 @@ class Probe:
         self,
         output_dir: Path | str,
         verbose: bool = True,
-        overwrite: bool = False,
         **job_kwargs
     ) -> si.BaseRecording:
-        """Concatenate all recordings."""
+        """Concatenate all recordings. Replaces what is in output_dir."""
         logger.info(f"Concatenating {len(self.recordings)} recordings → {output_dir}")
-        if is_joined(Path(output_dir)) and not overwrite:
-            logger.info(f"Already exists at {output_dir}, loading")
-            rec = si.load(output_dir)
-            logger.debug(str(rec))
-            log_rec(rec)
-            return rec
-
         if len(self.recordings) == 0:
             raise ValueError("No sessions to concatenate.")
-        if Path(output_dir).exists():
-            if not overwrite:
-                logger.warning("The last time was not finished, starting again")
-            gc.collect()    # closes the old file if this process has read it. Windows cannot replace an open file
-        
+        gc.collect()        # closes the old file if this process has read it. Windows cannot replace an open file
+        patiently(lambda: (Path(output_dir) / 'traces_cached_seg0.raw').unlink(missing_ok=True))
+
         rec = si.concatenate_recordings(self.recordings)
         log_rec(rec)
         logger.debug(str(rec))
         concat = rec.save(folder=output_dir,
                     verbose=verbose,
-                    overwrite=True,     # whatever is there now is unfinished, or not wanted any more
+                    overwrite=True,
                     **job_kwargs)
         return concat
 
@@ -288,6 +316,10 @@ def align_edges(source: np.ndarray, target: np.ndarray, limit: int = 100) -> tup
         source_aligned, target_aligned = source, target
 
     return source_aligned, target_aligned
+
+def to_adc_time(spike_times: np.ndarray, sync_map: np.ndarray) -> np.ndarray:
+    """Convert times of a probe to times of the ADC, along a straight line between two pulses and beyond the last one."""
+    return make_interp_spline(sync_map[:, 0], sync_map[:, 1], k=1)(spike_times)
 
 def probe_to_kilosort(probe) -> dict:
     return {

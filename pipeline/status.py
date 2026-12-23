@@ -1,0 +1,355 @@
+"""A small file for every job: {local_output}/{run_name}/{probe}/status/{step}.json
+
+It says how the job goes or went, and which recordings and settings it used. A running job touches its file every few
+seconds, so one that has gone silent was broken off.
+
+Wherever the results themselves can show that they are complete and up to date, they decide and not this file. So runs
+from before there were status files are understood too. They count as done, with unknown settings.
+"""
+import json
+import os
+import platform
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from functools import wraps
+from pathlib import Path
+
+import numpy as np
+from loguru import logger
+
+from .decimation import is_decimated
+from .probe import can_read, is_joined, list_probes, probe_to_kilosort, read_recordings, same_data, to_adc_time
+from .sort import is_sorted, kilosort_fs, sorted_samples
+from .utils import ADC, STEPS, files_in, format_duration, has_step, patiently, probe_label, versions
+
+BEAT = 5                    # seconds between two signs of life of a running job
+SILENT = 60                 # seconds without one until it counts as stopped
+KEPT = ('join', 'sort')     # take long, so they are not done again as long as nothing has changed
+SETTINGS = {'join': ['target_fs'], 'sort': ['per_shank'], 'align': ['per_shank'], 'copy': ['copy_joined']}
+
+
+def operation(fn):
+    """Decorator for a function that does one operation on one probe. It stops before results of different recordings
+    get mixed up, keeps the status file, and logs under the names of the operation and the probe."""
+    step = fn.__name__
+
+    @wraps(fn)
+    def wrapper(name: str, config: dict) -> None:
+        with logger.contextualize(stage=step, probe=probe_label(name)):
+            check_not_running(step, name, config)
+            check_sorts(step, name, config)
+            check_inputs(step, name, config)
+            if step in KEPT and config['overwrite']:
+                discard(step, name, config)
+            elif step in KEPT and state(step, name, config)[0] == 'done':
+                logger.info("Already done")
+                return
+            t0 = time.perf_counter()
+            with recorded(step, name, config):
+                fn(name, config)
+            logger.success(f"Done in {format_duration(time.perf_counter() - t0)}")
+    return wrapper
+
+def check_not_running(step: str, name: str, config: dict) -> None:
+    """Stop if another process does the same job right now."""
+    file = status_file(step, name, config)
+    if read(file).get('state') != 'running':
+        return
+    logger.warning(f"Seems to be running already. Watching for {2 * BEAT} s whether it still is")
+    before = file.stat().st_mtime_ns
+    time.sleep(2 * BEAT)
+    record = read(file)
+    if record.get('state') == 'running' and file.stat().st_mtime_ns != before:
+        raise RuntimeError(f"Already running, {started(record)}")
+
+def check_sorts(step: str, name: str, config: dict) -> None:
+    """Stop before a job replaces a sort of other recordings, or the joined file and sync map that go with it.
+    It can hold hours of work in phy."""
+    if config['overwrite'] or step not in ('sync', 'join', 'sort'):
+        return
+    if step == 'sort':
+        sorts = [(name, config)]
+    elif other_recordings('join', name, config):
+        probes = [name] if name != ADC else [d.parent.name for d in sorted(config['local_output'].glob('*/kilosort'))]
+        sorts = [(probe, {**config, 'per_shank': per_shank}) for probe in probes for per_shank in (False, True)]
+    else:
+        return
+    for probe, kind in sorts:
+        if any(is_sorted(d) for d in sort_results(probe, kind)) and (why := other_recordings('sort', probe, kind)):
+            raise ValueError(f"The sort of {probe_label(probe)} does not fit the config: it was {why}. "
+                             "To keep it, change run_name. To replace it, set overwrite: True for one run")
+
+def check_inputs(step: str, name: str, config: dict) -> None:
+    """Stop if a job would use results of other recordings than those in the config."""
+    for need in STEPS[step] if step != 'copy' else []:
+        if why := other_recordings(need, name, config):
+            raise ValueError(f"The {need} does not fit the config: it was {why}. Run {need} again first")
+    if step == 'sort' and not has_results('join', name, config):
+        raise FileNotFoundError(f"No joined recording in {config['local_output'] / name / 'concat'}")
+
+def discard(step: str, name: str, config: dict) -> None:
+    """From here on, the old results count as unfinished, because the new status file is not about them.
+    An old sort is still there if the new one fails early: params.old only needs its old name again."""
+    if step == 'join':
+        marks = [config['local_output'] / name / 'concat' / 'binary.json']
+    else:
+        marks = [results_dir / 'params.py' for results_dir in sort_results(name, config)]
+    for mark in marks:
+        if mark.exists():
+            patiently(lambda: mark.replace(mark.with_suffix('.old')))
+
+
+# ── The files ─────────────────────────────────────────────────
+
+def status_file(step: str, name: str, config: dict) -> Path:
+    """Sorting the whole probe and sorting each shank have separate results, so they have separate files too."""
+    kind = '_per_shank' if step in ('sort', 'align') and config.get('per_shank') else ''
+    return config['local_output'] / name / 'status' / f'{step}{kind}.json'
+
+def read(file: Path) -> dict:
+    """What a status file says, or nothing if there is none. A running job that has gone silent counts as stopped."""
+    try:
+        record = json.loads(patiently(lambda: file.read_text(encoding='utf-8')))
+        if record['state'] == 'running' and time.time() - file.stat().st_mtime > SILENT:
+            record['state'] = 'stopped'
+        return record
+    except (OSError, ValueError, LookupError, TypeError):
+        return {}
+
+def write(file: Path, record: dict) -> None:
+    """One line for each entry. Only warns if it does not work: a finished sort must not fail because of this file."""
+    lines = [f'  {json.dumps(key)}: {json.dumps(value, ensure_ascii=False)}' for key, value in record.items()]
+    part_file = file.with_suffix('.part')
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        part_file.write_text('{\n' + ',\n'.join(lines) + '\n}\n', encoding='utf-8')
+        patiently(lambda: part_file.replace(file))
+    except OSError as exc:
+        logger.warning(f"Could not write {file}: {exc}")
+
+@contextmanager
+def recorded(step: str, name: str, config: dict):
+    """Keep the status file of a job while it runs, and write down how it ended."""
+    places = [config]
+    if step == 'copy':      # the file on the server is written directly, a copied one would say "running" for ever
+        possible = config.get('remote_output') is not None and (config['local_output'] / name).is_dir()
+        places = [config, on_server(config)] if possible else []
+    files = [status_file(step, name, place) for place in places]
+
+    record = {'state': 'running', 'started': datetime.now().astimezone().isoformat(' ', 'seconds'), 'computer': platform.node()}
+    if step != 'copy':
+        record['recordings'] = names_and_lengths(read_recordings(name, config))
+    record['settings'] = {key: config.get(key) for key in SETTINGS.get(step, []) if name != ADC}
+    record['versions'] = versions()
+    t0, ended = time.perf_counter(), threading.Event()
+
+    def write_all():
+        for file in files:
+            write(file, record)
+
+    def beat():
+        while not ended.wait(BEAT):
+            for file in files:
+                try:
+                    os.utime(file)
+                except OSError:
+                    pass
+
+    write_all()
+    threading.Thread(target=beat, daemon=True).start()
+    try:
+        yield
+        record['state'] = 'done'
+    except Exception as exc:
+        record |= {'state': 'failed', 'error': f"{type(exc).__name__}: {exc}"}
+        raise
+    except BaseException:       # Ctrl+C
+        record['state'] = 'stopped'
+        raise
+    finally:
+        ended.set()
+        record['seconds'] = round(time.perf_counter() - t0, 1)
+        write_all()
+
+def on_server(config: dict) -> dict:
+    """The config with the copy on the server in place of the local folder."""
+    return {**config, 'local_output': config['remote_output']}
+
+def started(record: dict) -> str:
+    return f"started on {record['computer']}, {record['started'][:16]}"
+
+
+# ── Where the results are ─────────────────────────────────────
+
+def sort_results(name: str, config: dict) -> dict[Path, Path]:
+    """The folders with the results of a sort, each with the file for its ADC times. One for the probe, or for each shank."""
+    folder = config['local_output'] / name
+    if not config.get('per_shank'):
+        return {folder / 'kilosort': folder / 'adc_spike_times.npy'}
+    found = read_recordings(name, config) if can_read(config) else []
+    if found:
+        shanks = {int(k) for k in probe_to_kilosort(found[0][1].get_probe())['kcoords']}
+    else:
+        shanks = {int(d.name.removeprefix('shank_')) for d in (folder / 'kilosort').glob('shank_*')}
+    return {folder / 'kilosort' / f'shank_{k}': folder / f'adc_spike_times_{k}.npy' for k in sorted(shanks)}
+
+def left_out(name: str, config: dict) -> list[str]:
+    """What is not copied. The joined ADC is small and holds the analog inputs, so it always goes along."""
+    keep_joined = name != ADC and not config.get('copy_joined', True)
+    return ['status/copy.json'] + (['concat'] if keep_joined else [])
+
+def has_results(step: str, name: str, config: dict) -> bool:
+    folder = config['local_output'] / name
+    if step == 'sync':
+        return (folder / 'sync_map.npy').exists()
+    if step == 'join':
+        return is_joined(folder / 'concat')
+    if step == 'sort':
+        results_dirs = sort_results(name, config)
+        return bool(results_dirs) and all(is_sorted(d) for d in results_dirs)
+    if step == 'align':
+        return any(file.exists() for file in sort_results(name, config).values())
+    return config.get('remote_output') is not None and (config['remote_output'] / name).is_dir()
+
+
+# ── Whether the results are up to date ────────────────────────
+
+def names_and_lengths(recordings: list) -> list:
+    return [[session, rec.get_total_samples()] for session, rec in recordings]
+
+def other_recordings(step: str, name: str, config: dict) -> str:
+    """Says so if a result was made from other recordings than those in the config."""
+    if not can_read(config):
+        return ''
+    recordings = read_recordings(name, config)
+    now = names_and_lengths(recordings)
+    before = read(status_file(step, name, config)).get('recordings')
+    if before == now and step != 'join':
+        return ''
+    if before is None and step == 'sort':       # without a status file, at least the length can be compared
+        lengths = {sorted_samples(d) for d in sort_results(name, config)} - {None}
+        if lengths - {sum(length for _, length in now)}:
+            return "made from other recordings"
+
+    # The joined file shows best what it was made from, also if a session was renamed or if there is no status file
+    concat_dir = config['local_output'] / name / 'concat'
+    if is_joined(concat_dir) and before in (None, read(status_file('join', name, config)).get('recordings')):
+        if same_data(concat_dir, [rec for _, rec in recordings]):
+            return ''
+    elif before in (None, now):
+        return ''
+
+    if before in (None, now):
+        return "made from other recordings"
+    if [session for session, _ in before] != [session for session, _ in now]:
+        return f"made from {', '.join(session for session, _ in before)}"
+    return f"made when {', '.join(session for session, length in before if [session, length] not in now)} had another length"
+
+def other_eeg(name: str, config: dict) -> str:
+    """Says so if the EEG does not have the rate that the config wants."""
+    if name == ADC or config.get('target_fs') is None:
+        return ''
+    eeg_file = config['local_output'] / name / 'eeg.dat'
+    if not eeg_file.exists():
+        return "there is no eeg.dat yet"
+    if can_read(config) and not is_decimated(eeg_file, [rec for _, rec in read_recordings(name, config)], config['target_fs']):
+        return f"eeg.dat does not have the rate {config['target_fs']}"
+    return ''
+
+def other_spikes(name: str, config: dict) -> str:
+    """Says so if the ADC times do not belong to the spikes and the sync map that are there now."""
+    sync_map_file = config['local_output'] / name / 'sync_map.npy'
+    for results_dir, adc_file in sort_results(name, config).items():
+        if is_sorted(results_dir) and sync_map_file.exists() and not _fits(adc_file, results_dir, sync_map_file):
+            return "the sort or the sync has changed since then"
+    return ''
+
+def _fits(adc_file: Path, results_dir: Path, sync_map_file: Path) -> bool:
+    """Compares 1000 spikes from all over the recording."""
+    if not adc_file.exists():
+        return False
+    adc_times = np.load(adc_file, mmap_mode='r')
+    spike_samples = np.load(results_dir / 'spike_times.npy', mmap_mode='r').squeeze()
+    if adc_times.shape != spike_samples.shape:
+        return False
+    some = np.linspace(0, max(spike_samples.size - 50, 0), 20, dtype=int)[:, None] + np.arange(min(spike_samples.size, 50))
+    expected = to_adc_time(spike_samples[some] / kilosort_fs(results_dir), np.load(sync_map_file))
+    return np.allclose(adc_times[some], expected, rtol=0, atol=1e-6)
+
+def not_copied(name: str, config: dict) -> str:
+    """Says so if a file is not on the server, or was changed after the copy, for example in phy."""
+    folder = config['local_output'] / name
+    for file in files_in(folder, left_out(name, config)):
+        path = file.relative_to(folder)
+        if '.phy' in path.parts or path.suffix == '.log':       # phy writes these even if one only looks
+            continue
+        copied = config['remote_output'] / name / path
+        if not copied.exists():
+            return f"{path.as_posix()} is not on the server"
+        if file.stat().st_mtime > copied.stat().st_mtime + 2:   # some servers only keep whole seconds
+            return f"{path.as_posix()} was changed after the copy"
+    return ''
+
+
+# ── How far everything is ─────────────────────────────────────
+
+def state(step: str, name: str, config: dict) -> tuple[str, str]:
+    """How a job stands, and why: running, stopped, failed, out of date, removed, done, or nothing at all yet."""
+    record = read(status_file(step, name, config))
+    if record.get('state') == 'running':
+        return 'running', started(record)
+
+    there = has_results(step, name, config)
+    why = '' if step == 'copy' else other_recordings(step, name, config)
+    if there and not why:
+        why = {'join': other_eeg, 'align': other_spikes, 'copy': not_copied}.get(step, lambda *_: '')(name, config)
+
+    if record.get('state') in ('failed', 'stopped') and not (step in KEPT and there and not why):
+        return record['state'], record.get('error') or started(record)
+    if not record and not there:
+        return '', ''
+    if why:
+        return 'out of date', why
+    return ('done' if there else 'removed'), ''
+
+def table(config: dict) -> str:
+    """How far every probe of a run is. Probes that are not on this computer are looked up on the server.
+    Changes nothing."""
+    server = on_server(config) if config.get('remote_output') is not None else None
+    steps = [step for step in STEPS if step != 'copy' or server]
+    names = list_probes(config) if can_read(config) else []
+    for place in (config, server) if server else (config,):
+        for folder in sorted(place['local_output'].glob('*')):
+            if folder.name not in names and ((folder / 'status').is_dir() or (folder / 'sync_map.npy').exists()):
+                names.append(folder.name)
+
+    rows, notes, unknown = [['', *steps]], {}, False
+    for name in names:
+        place = server if server and not (config['local_output'] / name).is_dir() else config
+        row = [probe_label(name)]
+        for step in steps:
+            word, why = state(step, name, place) if has_step(name, step) else (' ', '')
+            if word == 'removed' and place is server:
+                word = 'done'       # with copy_joined: False the joined file is not copied
+            if why:
+                notes.setdefault(f'{word}: {why.splitlines()[0]}', []).append(f'{probe_label(name)} {step}')
+            if word == 'done' and not read(status_file(step, name, place)):
+                word, unknown = 'done*', True
+            row.append(word or '-')
+        rows.append(row)
+
+    text = [config['run_name'], '', *_columns(rows)]
+    if notes:
+        jobs = [', '.join(jobs) if len(jobs) < 3 else f'{len(jobs)} jobs' for jobs in notes.values()]
+        text += ['', *_columns([*zip(jobs, notes)])]
+    if unknown:
+        text += ['', "* from before there were status files, so its settings are unknown"]
+    if not can_read(config):
+        text += ['', "The sessions cannot be reached, so nothing was compared with them"]
+    return '\n'.join(text)
+
+def _columns(rows: list) -> list[str]:
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    return ['  '.join(word.ljust(width) for word, width in zip(row, widths)).rstrip() for row in rows]
