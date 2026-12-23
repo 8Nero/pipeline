@@ -51,7 +51,8 @@ def read_recording(session_path: str, name: str) -> si.BaseRecording | None:
     return None if stream_id is None else se.read_openephys(session_path, stream_id=stream_id)
 
 def is_joined(concat_dir: Path) -> bool:
-    """Whether a joined recording is complete. SpikeInterface writes binary.json after the last sample."""
+    """Whether a joined recording is complete. SpikeInterface writes binary.json after the last sample. After that it only
+    writes si_folder.json, and read_binary_folder does not need that one."""
     return (concat_dir / 'traces_cached_seg0.raw').exists() and (concat_dir / 'binary.json').exists()
 
 def same_data(concat_dir: Path, recordings: list[si.BaseRecording]) -> bool:
@@ -259,8 +260,10 @@ class Probe:
             xlims=(positions[:, 0].min() - padding, positions[:, 0].max() + padding),
             ylims=(positions[:, 1].min() - padding, positions[:, 1].max() + padding)
             )
-        plt.savefig(output_file, dpi=300)
+        part_file = Path(output_file).with_suffix('.part')      # or half a picture could stay
+        plt.savefig(part_file, dpi=300, format='png')
         plt.close(fig)
+        patiently(lambda: part_file.replace(output_file))
         logger.info(f"Saved probe geometry \u2192 {output_file}")
     
     def get_probe(self, convert_to_kilosort: bool = False):

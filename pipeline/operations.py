@@ -108,7 +108,7 @@ def join(name: str, config: dict) -> None:
 
     if is_joined(concat_dir) and same_data(concat_dir, probe.recordings):
         logger.info(f"Already joined: {concat_dir}")
-        rec = si.load(concat_dir)
+        rec = si.read_binary_folder(concat_dir)
     else:
         if concat_dir.exists() and not config['overwrite']:
             logger.warning("The joined file is unfinished or holds other recordings, so it is made again")

@@ -1,5 +1,6 @@
 """Stands in for Kilosort in the tests: a few made-up spikes, at once and without a GPU."""
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,11 @@ def run_kilosort(settings, probe, filename, results_dir, device, verbose_console
         results_dir = results_dir / f'shank_{shank_idx}'
     results_dir.mkdir(parents=True, exist_ok=True)
 
+    print(os.environ.get('KILOSORT_SAYS', ''))
+    end = time.time() + float(os.environ.get('KILOSORT_TAKES', 0))      # seconds
+    while time.time() < end:
+        (results_dir / 'at_work').touch()
+        time.sleep(0.1)
     broken = os.environ.get('KILOSORT_FAILS_FOR')           # for example "ProbeB" or "shank_1"
     if broken and broken in results_dir.parts:
         raise ValueError('No spikes detected, cannot continue sorting.')

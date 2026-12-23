@@ -2,7 +2,11 @@
 
     uv run --with pytest pytest
 """
+import shutil
+
+import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 
 from conftest import pipe, results, write_config
 from fake_session import write_session
@@ -92,6 +96,34 @@ def test_a_broken_off_join_starts_again(full, sessions, tmp_path):
     assert not (probe / 'eeg.part').exists()
 
 
+def test_a_join_that_was_broken_off_at_the_very_end(finished):
+    """SpikeInterface writes si_folder.json last. Everything works without it."""
+    probe = finished / 'local' / 'test' / 'ProbeA'
+    before = results(probe)
+    (probe / 'concat' / 'si_folder.json').unlink()
+    (probe / 'eeg.dat').unlink()
+    shutil.rmtree(probe / 'kilosort')
+    assert pipe(finished / 'config.yaml', '--probes', 'ProbeA') == 0
+    assert results(probe) == before
+
+
+def test_half_a_picture_does_not_stay(finished, monkeypatch):
+    probe = finished / 'local' / 'test' / 'ProbeA'
+    before = results(probe)
+    (probe / 'probe_geometry.png').unlink()
+    (probe / 'eeg.dat').unlink()
+
+    def broken_off(file, **_):
+        file.write_bytes(b'half')
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(plt, 'savefig', broken_off)
+        pipe(finished / 'config.yaml', '--only', 'join', '--probes', 'ProbeA')
+    assert pipe(finished / 'config.yaml', '--only', 'join', '--probes', 'ProbeA') == 0
+    assert results(probe) == before
+
+
 def test_joining_again_in_the_same_process(full, sessions, tmp_path):
     """On Windows this fails as long as the first joined file is still open."""
     config = load_config(write_config(tmp_path, sessions, overwrite=True))
@@ -130,7 +162,7 @@ def test_joined_recordings_can_stay_here(full, sessions, tmp_path):
 def test_a_question_does_not_hold_up_a_sort(sessions, tmp_path, monkeypatch):
     """copy_mode prompt waits for an answer, so all the copying comes last."""
     steps = []
-    monkeypatch.setattr(run_script, 'run', lambda jobs, config: steps.extend(step for step, name in jobs))
+    monkeypatch.setattr(run_script, 'run', lambda jobs, *_: steps.extend(step for step, name in jobs))
     pipe(write_config(tmp_path, sessions, copy_mode='prompt'))
     assert steps[-3:] == ['copy'] * 3 and 'copy' not in steps[:-3]
 

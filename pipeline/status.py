@@ -6,7 +6,6 @@ seconds, so one that has gone silent was broken off.
 Wherever the results themselves can show that they are complete and up to date, they decide and not this file. So runs
 from before there were status files are understood too. They count as done, with unknown settings.
 """
-import json
 import os
 import platform
 import threading
@@ -22,7 +21,8 @@ from loguru import logger
 from .decimation import is_decimated
 from .probe import can_read, is_joined, list_probes, probe_to_kilosort, read_recordings, same_data, to_adc_time
 from .sort import is_sorted, kilosort_fs, sorted_samples
-from .utils import ADC, STEPS, files_in, format_duration, has_step, patiently, probe_label, versions
+from .utils import (ADC, STEPS, columns, files_in, format_duration, has_step, patiently, probe_label, read_record, timestamp,
+                    versions, write_record)
 
 BEAT = 5                    # seconds between two signs of life of a running job
 SILENT = 60                 # seconds without one until it counts as stopped
@@ -110,24 +110,13 @@ def status_file(step: str, name: str, config: dict) -> Path:
 
 def read(file: Path) -> dict:
     """What a status file says, or nothing if there is none. A running job that has gone silent counts as stopped."""
+    record = read_record(file)
     try:
-        record = json.loads(patiently(lambda: file.read_text(encoding='utf-8')))
         if record['state'] == 'running' and time.time() - file.stat().st_mtime > SILENT:
             record['state'] = 'stopped'
         return record
-    except (OSError, ValueError, LookupError, TypeError):
+    except (OSError, LookupError):
         return {}
-
-def write(file: Path, record: dict) -> None:
-    """One line for each entry. Only warns if it does not work: a finished sort must not fail because of this file."""
-    lines = [f'  {json.dumps(key)}: {json.dumps(value, ensure_ascii=False)}' for key, value in record.items()]
-    part_file = file.with_suffix('.part')
-    try:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        part_file.write_text('{\n' + ',\n'.join(lines) + '\n}\n', encoding='utf-8')
-        patiently(lambda: part_file.replace(file))
-    except OSError as exc:
-        logger.warning(f"Could not write {file}: {exc}")
 
 @contextmanager
 def recorded(step: str, name: str, config: dict):
@@ -138,7 +127,7 @@ def recorded(step: str, name: str, config: dict):
         places = [config, on_server(config)] if possible else []
     files = [status_file(step, name, place) for place in places]
 
-    record = {'state': 'running', 'started': datetime.now().astimezone().isoformat(' ', 'seconds'), 'computer': platform.node()}
+    record = {'state': 'running', 'started': timestamp(), 'computer': platform.node(), 'pid': os.getpid()}
     if step != 'copy':
         record['recordings'] = names_and_lengths(read_recordings(name, config))
     record['settings'] = {key: config.get(key) for key in SETTINGS.get(step, []) if name != ADC}
@@ -147,7 +136,7 @@ def recorded(step: str, name: str, config: dict):
 
     def write_all():
         for file in files:
-            write(file, record)
+            write_record(file, record)
 
     def beat():
         while not ended.wait(BEAT):
@@ -314,6 +303,12 @@ def state(step: str, name: str, config: dict) -> tuple[str, str]:
         return 'out of date', why
     return ('done' if there else 'removed'), ''
 
+def done_since(moment: str, step: str, name: str, config: dict) -> bool:
+    """Whether a job was done after this time, and nothing has changed since."""
+    started_at = read(status_file(step, name, config)).get('started')
+    return bool(started_at) and datetime.fromisoformat(started_at) >= datetime.fromisoformat(moment) \
+        and state(step, name, config)[0] == 'done'
+
 def table(config: dict) -> str:
     """How far every probe of a run is. Probes that are not on this computer are looked up on the server.
     Changes nothing."""
@@ -340,16 +335,12 @@ def table(config: dict) -> str:
             row.append(word or '-')
         rows.append(row)
 
-    text = [config['run_name'], '', *_columns(rows)]
+    text = [config['run_name'], '', *columns(rows)]
     if notes:
         jobs = [', '.join(jobs) if len(jobs) < 3 else f'{len(jobs)} jobs' for jobs in notes.values()]
-        text += ['', *_columns([*zip(jobs, notes)])]
+        text += ['', *columns([*zip(jobs, notes)])]
     if unknown:
         text += ['', "* from before there were status files, so its settings are unknown"]
     if not can_read(config):
         text += ['', "The sessions cannot be reached, so nothing was compared with them"]
     return '\n'.join(text)
-
-def _columns(rows: list) -> list[str]:
-    widths = [max(map(len, column)) for column in zip(*rows)]
-    return ['  '.join(word.ljust(width) for word, width in zip(row, widths)).rstrip() for row in rows]

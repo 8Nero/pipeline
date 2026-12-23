@@ -366,6 +366,7 @@ option{background:var(--card);color:var(--ink)}
 .keys .cell{flex:none;width:94px;height:36px;border-radius:5px;--p:var(--A);font-size:14px}.keys .bad span{gap:5px}
 .keys .run span{bottom:11px;font-size:14px}.keys .run::before{bottom:7px;height:6px}
 #times p{margin:0 0 5px}
+#times code{display:inline-block}
 .lanes3{display:grid;grid-template-columns:3.9em minmax(0,1fr);gap:3px 10px;align-items:center;margin-bottom:12px}
 .lanes3>small{white-space:nowrap}
 .flag{position:relative;z-index:1;height:17px;margin-right:10px}
@@ -642,7 +643,7 @@ const plan = (s, all = false) => {
   }
   return { cell, total };
 };
-const today = (s, probes) => {                 // the same jobs in the order run_script.py works now: join them all, then one probe after the other to the end
+const today = (s, probes) => {                 // the same jobs in the order of `pipe`: join them all, then one probe after the other to the end
   let at = 0; const cell = {}, id = recipes(s);
   for (const part of [['join', 'eeg'], ['sort', 'align', 'copy']]) for (const p of probes) for (const j of part) if (wants(s, j, p)) { const m = JOB[j].minutes(s, p, id); cell[j + p] = { j, p, from: at, to: at += m, m } }
   return { cell, total: at };
@@ -1130,7 +1131,7 @@ const INFO = {                                 // reads, writes, settings in con
   align: [['spike_times.npy', 'eeg.dat', 'sync_map.npy'], ['adc_spike_times.npy', '+eeg_times.npy'], [], 'any computer, seconds', 'align(name, config)',
     'Divides spike samples by 30 kHz, which is only right for probes on the main clock’s headstage. The EEG gets no ADC time.', 'Look each sample up in the sync map. Do the same for the EEG.'],
   copy: [['every file'], ['lab storage'], ['remote_output', 'copy_joined'], 'network', 'copy(name, config)',
-    'The GPU waits while it copies. copy_mode “prompt” waits for the keyboard.', 'Copy while the next probe is sorted, and only what is new.'],
+    'With pipe, the GPU waits while it copies. copy_mode “prompt” waits for the keyboard.', 'Use runner. It copies while the next probe is sorted.'],
   measure: [['concat/', 'kilosort/'], ['+analyzer/', '+units.csv'], ['+measure_*'], 'CPU', '', 'Not written yet.',
     'Filter first, because concat/ is raw. Take each unit’s channels from Kilosort, which saves one full read. Note when phy last saved, so merged units are measured again.', `rec = load('concat/')
 rec = highpass_filter(rec)
@@ -1178,7 +1179,7 @@ const record = (s, k, p) => {                  // the file behind one cell right
   const c = k === 'sync' ? { is: 'done', jobs: [{ is: 'done', part: 1, at: 0, m: .1 }] } : cellState(s, plan(s), k, p), jobs = c.jobs.filter(j => j.is !== 'wait'), all = used(s); if (!all.length || !jobs.length || ['wait', 'off'].includes(c.is)) return null;
   const { first, second, drift, apart, more } = tuned(s, p), start = Date.parse(all[0].folder.slice(0, 10) + 'T18:00Z') + Math.min(...jobs.map(j => j.at)) * 6e4;
   const today = {
-    state: { run: 'running' }[c.is] || c.is, started: new Date(start).toISOString().slice(0, 19).replace('T', ' ') + '+00:00', computer: 'rig-1',
+    state: { run: 'running' }[c.is] || c.is, started: new Date(start).toISOString().slice(0, 19).replace('T', ' ') + '+00:00', computer: 'rig-1', pid: 4312,
     ...(k === 'copy' ? {} : { recordings: all.map(r => [r.folder, Math.round(r.min * 60 * (p === 'ADC' ? 30300.5 : 30000))]) }),
     settings: p === 'ADC' ? {} : { join: { target_fs: s.set.join.hz || null }, sort: { per_shank: !!apart }, align: { per_shank: !!apart }, copy: { copy_joined: !!s.set.copy.joined } }[k] || {}, versions: VERSIONS,
     ...(c.is === 'failed' ? { error: `RuntimeError: Kilosort failed: OutOfMemoryError: CUDA out of memory (see logs/kilosort_${dir(p)}.log)` } : {}), ...(c.is === 'run' ? {} : { seconds: Math.round(sum(jobs.map(j => j.part * j.m)) * 60) })
@@ -1197,14 +1198,14 @@ function paintRecord() {
     `<div class="keys">${[['todo', '', 'no file yet'], ['run', '66%', 'running'], ['done', TICK, 'done'], ['old', TICK, 'out of date'], ['bad', 'failed', 'the file says why'], ['bad', 'stopped', 'silent for a minute']].map(([c, t, n]) => `<div><span class="cell ${c}" style="--part:.66;--k:1"><span>${t}</span></span>${n}</div>`).join('')}</div><p class="note">The board only draws these files, so a run on Quest looks the same. A running job touches its file every 5 s.${more.length ? ' Grey lines come later.' : ''}</p>`;
   if (el.dataset.h !== html) { el.dataset.h = html; el.innerHTML = html }
 }
-function drawTimes() {                         // three ways to run the same jobs, on one time scale
-  const s = S(), { k } = state.ops, a = today(s, rows(s)), b = plan(s, true), own = live(s).map((p, i) => [p, today(s, i ? [p] : [p, 'ADC'])]), T = Math.max(a.total, b.total), first = live(s)[0], at = m => (m / T * 100).toFixed(2) + '%', all = !OP[k].jobs || k === 'align', lanes = [['GPU', 'gpu'], ['disk', 'disk'], ...(s.set.measure.on ? [['CPU', 'cpu']] : []), ...(s.set.copy.on ? [['network', 'net']] : [])];
+function drawTimes() {                         // three ways to run the same jobs, on one time scale. Measure is not written yet
+  const s = S(), { k } = state.ops, a = today(s, rows(s)), b = plan({ ...s, set: { ...s.set, measure: { on: 0 } } }, true), own = live(s).map((p, i) => [p, today(s, i ? [p] : [p, 'ADC'])]), T = a.total, first = live(s)[0], at = m => (m / T * 100).toFixed(2) + '%', all = !OP[k].jobs || ['align', 'measure'].includes(k), lanes = [['GPU', 'gpu'], ['disk', 'disk'], ...(s.set.copy.on ? [['network', 'net']] : [])];
   const row = (label, html) => `<small>${label}</small>${html}`, bar = (P, test, more = '') => `<div class="track ${more}">${Object.values(P.cell).filter(q => q.j !== 'align' && test(q)).map(q => `<i class="${all || OP[k].jobs.includes(q.j) ? '' : 'dim'}" style="--p:var(--${q.p});left:${at(q.from)};width:${at(q.m)}" data-tip="${full(q.p)}, ${q.j === 'eeg' ? 'decimate' : (MEASURE[q.j]?.name || q.j).toLowerCase()}, ${took(q.m)}"></i>`).join('')}</div>`;
   const ready = P => `${full(first)} ready after ${about(Math.max(...Object.values(P.cell).filter(q => q.p === first).map(q => q.to)))}.`, on = lane => bar(b, q => JOB[q.j].lane === lane), hours = Array.from({ length: Math.floor(T / 60 / (T > 400 ? 3 : 1)) + 1 }, (_, i) => i * (T > 400 ? 3 : 1));
   $('#times').innerHTML = `<h2>Order of a run</h2>
-    <p><b>Today, ${about(a.total)}.</b> One job after the other. ${ready(a)}</p><div class="lanes3">${row('', bar(a, () => true, 'tall'))}</div>
-    ${own.length > 1 ? `<p><b>Today, one workstation per probe, ${about(Math.max(...own.map(([, P]) => P.total)))}.</b> <code>pipe config.yaml --probes ${full(first)} ADC</code></p><div class="lanes3">${own.map(([p, P]) => row(full(p), bar(P, () => true))).join('')}</div>` : ''}
-    <p><b>Later, jobs side by side${s.set.measure.on ? ', with Measure' : ''}, ${about(b.total)}.</b> ${ready(b)}</p><div class="lanes3">${lanes.map(([t, n]) => row(t, on(n))).join('')}</div>
+    <p><b>With pipe, ${about(a.total)}.</b> One job after the other. ${ready(a)}</p><div class="lanes3">${row('', bar(a, () => true, 'tall'))}</div>
+    <p><b>With runner, ${about(b.total)}.</b> A join, a sort and a copy side by side. ${ready(b)}</p><div class="lanes3">${lanes.map(([t, n]) => row(t, on(n))).join('')}</div>
+    ${own.length > 1 ? `<p><b>One workstation per probe, ${about(Math.max(...own.map(([, P]) => P.total)))}.</b> <code>pipe config.yaml --probes ${full(first)} ADC</code></p><div class="lanes3">${own.map(([p, P]) => row(full(p), bar(P, () => true))).join('')}</div>` : ''}
     <div class="lanes3">${row('', `<div class="flag">${hours.map(h => `<small style="left:${at(h * 60)}">${h ? h + ' h' : '0'}</small>`).join('')}</div>`)}</div>`;
 }
 function drawOps() {

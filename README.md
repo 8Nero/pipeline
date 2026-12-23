@@ -41,7 +41,7 @@ Use `uv tool` to install the pipeline as a globally available command:
 uv tool install "pipeline@git+https://github.com/8Nero/pipeline.git"
 ```
 
-To update to the latest version:
+To update to the latest version, while nothing runs or waits:
 
 ```bash
 uv tool upgrade pipeline
@@ -60,6 +60,31 @@ pipe /path/to/config.yaml --debug
 pipe /path/to/config.yaml --only sync
 pipe /path/to/config.yaml --only sort align --probes ProbeA
 ```
+
+### In the Background
+
+`runner` is a waiting line for runs. They go on when you close the terminal or disconnect the remote desktop.
+
+```bash
+runner add /path/to/config.yaml     # put a run in the line, --only and --probes work here too
+runner                              # show the line
+runner stop 2                       # stop a run, or take it out of the line
+runner start 2                      # start it again, it goes on where it was
+```
+
+```text
+1  monday     done     2026-12-22 18:40
+2  tuesday    running  2026-12-23 14:05  ProbeA sort, ProbeB join
+3  wednesday  waiting  2026-12-23 14:20
+```
+
+One run at a time has the computer. Inside a run, a join, a sort and a copy go on side by side, so it takes less time than `pipe`.
+
+- The config is copied when you add a run, so you can change the file right away for the next session.
+- `runner show 2` shows how far run 2 is.
+- Do not sign out of Windows, because that ends the runs. After that, a restart or a power cut, `runner start` goes on with everything that was broken off.
+- `copy_mode: 'prompt'` does not work here, because nobody is there to answer.
+- Every user account of a computer has a line of its own, and `pipe` does not wait for it.
 
 ### How Far a Run Is
 

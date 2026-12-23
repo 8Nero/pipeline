@@ -76,7 +76,7 @@ def main():
     probe_path = Path(args.probe_path)
     results_dir = probe_path.parent / 'kilosort'
 
-    rec = si.load(probe_path)
+    rec = si.read_binary_folder(probe_path)
     logger.info(f"Loaded concatenated recording: {probe_path}")
     log_rec(rec)
 

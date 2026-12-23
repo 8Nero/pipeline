@@ -30,6 +30,7 @@ dev = [
 
 [project.scripts]
 pipe = "pipeline.run_script:main"
+runner = "pipeline.runner:main"
 sort = "pipeline.sort:main"
 
 [build-system]

@@ -29,6 +29,13 @@ def has_step(name: str, step: str) -> bool:
     """The ADC has nothing to sort."""
     return name != ADC or step not in ('sort', 'align')
 
+def add_choice(parser) -> None:
+    """The options to do only a part of a run."""
+    parser.add_argument('--only', nargs='+', choices=STEPS, metavar='STEP',
+                        help=f"run only these steps: {', '.join(STEPS)}")
+    parser.add_argument('--probes', nargs='+', metavar='NAME',
+                        help="run only these probes, for example: ProbeA ADC")
+
 
 def format_duration(seconds: float) -> str:
     """Convert seconds to human-readable format."""
@@ -46,6 +53,15 @@ def format_duration(seconds: float) -> str:
     h, rem = divmod(seconds, 3600)
     m, s = divmod(rem, 60)
     return f"{int(h)}h {int(m)}m {s:.0f}s"
+
+def timestamp() -> str:
+    """The time now, with the time zone."""
+    return datetime.now().astimezone().isoformat(' ', 'seconds')
+
+def columns(rows: list) -> list[str]:
+    """The rows of a table as lines of text."""
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    return ['  '.join(word.ljust(width) for word, width in zip(row, widths)).rstrip() for row in rows]
 
 def format_size(size_bytes: float) -> str:
     """Convert bytes to human-readable format"""
@@ -198,16 +214,17 @@ def load_config(config_path: str) -> dict:
     return config
 
 
+def check_sessions(config: dict) -> None:
+    """Stop if a session is not there."""
+    missing = [p for p in config.get('session_paths', []) if not Path(p).exists()]
+    if missing:
+        raise FileNotFoundError(f"Sessions not found:\n" + "\n".join(f"  - {p}" for p in missing))
+
 def setup_pipeline(config_path: str, debug: bool = False) -> dict:
     """Read the config, check that the sessions are there, create the output folder and start the log."""
     config = load_config(config_path)
+    check_sessions(config)
 
-    # Validate session paths
-    session_paths = config.get('session_paths', [])
-    missing = [p for p in session_paths if not Path(p).exists()]
-    if missing:
-        raise FileNotFoundError(f"Sessions not found:\n" + "\n".join(f"  - {p}" for p in missing))
-    
     # Logger
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
     log_dir = config['local_output'] / 'logs'
@@ -270,6 +287,26 @@ def patiently(action):
         except PermissionError:
             time.sleep(0.05)
     return action()
+
+
+def read_record(file: Path) -> dict:
+    """What a small JSON file says, or nothing if it is missing or broken."""
+    try:
+        record = json.loads(patiently(lambda: file.read_text(encoding='utf-8')))
+        return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def write_record(file: Path, record: dict) -> None:
+    """One line for each entry. Only warns if it does not work: a finished sort must not fail because of this file."""
+    lines = [f'  {json.dumps(key)}: {json.dumps(value, ensure_ascii=False)}' for key, value in record.items()]
+    part_file = file.with_suffix('.part')
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        part_file.write_text('{\n' + ',\n'.join(lines) + '\n}\n', encoding='utf-8')
+        patiently(lambda: part_file.replace(file))
+    except OSError as exc:
+        logger.warning(f"Could not write {file}: {exc}")
 
 
 def files_in(folder: Path, skip: list[str] | tuple[str, ...] = ()) -> list[Path]:
