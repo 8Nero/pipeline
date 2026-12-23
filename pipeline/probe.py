@@ -132,7 +132,8 @@ class Probe:
                 ) -> np.ndarray:
         """Align and synchronize events to a target probe."""
         if len(self.events) != len(target_probe.events):
-            raise ValueError(f"{len(self.events)} recordings of {probe_label(self.name)}, but {len(target_probe.events)} of {probe_label(target_probe.name)}")
+            raise ValueError(f"{probe_label(self.name)} has {len(self.events)} recordings, {probe_label(target_probe.name)} has "
+                             f"{len(target_probe.events)}. Use only sessions that have both")
         with logger.contextualize(stage="sync", probe=probe_label(self.name)):
             logger.info(f"{probe_label(self.name)} → {probe_label(target_probe.name)} ({len(self.intervals[mode])} recordings)")
 

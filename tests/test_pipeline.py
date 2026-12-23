@@ -12,7 +12,7 @@ import yaml
 
 from fake_session import write_session
 from pipeline import run_script
-from pipeline.operations import join, load_probe
+from pipeline.operations import join
 from pipeline.utils import load_config
 
 HERE = Path(__file__).parent
@@ -151,14 +151,22 @@ def test_joining_again_in_the_same_process(full, sessions, tmp_path):
     assert results(tmp_path / 'local' / 'test' / 'ProbeA' / 'concat') == results(full / 'local' / 'test' / 'ProbeA' / 'concat')
 
 
-def test_a_probe_is_found_by_its_name(tmp_path):
-    """ProbeA was added for the second recording, so ProbeB has another stream ID there."""
+def test_a_probe_was_added_later(tmp_path, capfd):
+    """ProbeA is only in the second session. ProbeB has another stream ID there, but must still get its own data."""
     write_session(tmp_path / 'one', probes=['ProbeB'])
     write_session(tmp_path / 'two', probes=['ProbeA', 'ProbeB'])
-    probe = load_probe('ProbeB', {'session_paths': [str(tmp_path / 'one'), str(tmp_path / 'two')]})
-    for recording, session in zip(probe.recordings, ['one', 'two'], strict=True):
-        file = next((tmp_path / session).rglob('continuous/OneBox-100.ProbeB/continuous.dat'))
-        assert np.array_equal(recording.get_traces().ravel(), np.fromfile(file, 'int16'))
+    config = write_config(tmp_path, [str(tmp_path / 'one'), str(tmp_path / 'two')])
+    assert pipe(config) == 1
+
+    recorded = [np.fromfile(next((tmp_path / session).rglob('continuous/OneBox-100.ProbeB/continuous.dat')), 'int16')
+                for session in ('one', 'two')]
+    joined = np.fromfile(tmp_path / 'local' / 'test' / 'ProbeB' / 'concat' / 'traces_cached_seg0.raw', 'int16')
+    assert np.array_equal(joined, np.concatenate(recorded))
+    assert (tmp_path / 'remote' / 'test' / 'ProbeB' / 'adc_spike_times.npy').exists()
+
+    assert (tmp_path / 'local' / 'test' / 'ProbeA' / 'kilosort' / 'spike_times.npy').exists()
+    assert not (tmp_path / 'local' / 'test' / 'ProbeA' / 'adc_spike_times.npy').exists()
+    assert 'ProbeA has 1 recordings, ADC has 2. Use only sessions that have both' in capfd.readouterr().err
 
 
 def test_joined_recordings_can_stay_here(full, sessions, tmp_path):
