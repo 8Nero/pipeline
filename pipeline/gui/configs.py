@@ -37,6 +37,7 @@ job_kwargs:
 """
 SETTINGS = {*yaml.safe_load(NEW), 'probe_filter', 'openblas_threads'}
 QUOTES = r"a path with \ in it needs single quotes, like 'D:\data'"
+MISTAKE = "this line or one above it is not written right. Look at its quotes, its colon and the spaces in front"
 BY_HAND = "This config is written in a way that can only be changed in an editor"
 DAY = re.compile(r'(\d{4})-(\d\d)-(\d\d)(?:[_ T](\d\d)-(\d\d)-(\d\d))?')       # in the name that Open Ephys gives a session
 
@@ -148,8 +149,7 @@ def _check(path: Path, _changed: int) -> dict:
         return config
     except yaml.YAMLError as exc:
         where = f'line {exc.problem_mark.line + 1}: ' if getattr(exc, 'problem_mark', None) else ''
-        what = getattr(exc, 'problem', None) or str(exc)
-        raise ValueError(f"{path.name}, {where}{QUOTES if 'escape' in what else what}") from None
+        raise ValueError(f"{path.name}, {where}{QUOTES if 'escape' in str(exc) else MISTAKE if where else exc}") from None
     except KeyError as exc:
         raise ValueError(f"{path.name} has no {exc.args[0]}") from None
     except (AttributeError, TypeError, UnicodeDecodeError) as exc:
@@ -164,9 +164,9 @@ def wrong_paths(said: dict) -> str:
     if said.get('remote_output') is not None:
         paths.append(('remote_output', said['remote_output']))
     for name, path in paths:
-        if isinstance(path, str) and not path.isprintable():
+        if isinstance(path, str) and re.search(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]', path):      # what a \ has made of a letter
             return f"{name}: {QUOTES}"
-        if not isinstance(path, str) or not Path(path).is_absolute():
+        if not isinstance(path, str) or not is_whole(path):
             return f"{name} must be a whole path, and {path!r} is not one"
     if re.search('[{}]', said['local_output']):
         return "local_output cannot have { or } in it"
@@ -211,7 +211,13 @@ def value_of(path: Path, name: str):
     except (OSError, ValueError):
         return None
 
+def is_whole(path: str) -> bool:
+    r"""Whether a path does not depend on the folder one is in. In Windows D: does, but \data is fine."""
+    return bool(Path(path).root)
+
 def wrong_folder(folder: str) -> str:
+    if not is_whole(folder):
+        return f"This must be a whole path, and {folder} is not one"
     return '' if os.path.isdir(folder) else f"There is no folder {folder}"
 
 def wrong_name(name: str) -> str:
@@ -288,4 +294,7 @@ def make(folder: Path, sessions: list[str], like: Path | None = None, **values) 
     if why := wrong_name(name):
         raise ValueError(why)
     values |= {'run_name': name, 'session_paths': sessions, 'probe_filter': None, 'overwrite': False}
-    return write_new(folder / f'{name}.yaml', change(text, **values))
+    text = change(text, **values)
+    if why := wrong_paths(written(text)):
+        raise ValueError(why)
+    return write_new(folder / f'{name}.yaml', text)

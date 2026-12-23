@@ -103,6 +103,7 @@ def test_a_join_that_was_broken_off_at_the_very_end(finished):
     (probe / 'concat' / 'si_folder.json').unlink()
     (probe / 'eeg.dat').unlink()
     shutil.rmtree(probe / 'kilosort')
+    shutil.rmtree(finished / 'remote' / 'test' / 'ProbeA')      # or the sort there would be in the way
     assert pipe(finished / 'config.yaml', '--probes', 'ProbeA') == 0
     assert results(probe) == before
 

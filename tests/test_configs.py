@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from pipeline.gui import configs
-from pipeline.gui.configs import change, check, find, make, read, short_names, new_name, write, wrong_name
+from pipeline.gui.configs import change, check, find, make, read, short_names, new_name, write, wrong_folder, wrong_name
 
 TEMPLATE = Path(__file__).parent.parent / 'config_template.yaml'
 GOOD = """# Mouse 12, Мышь
@@ -129,6 +129,7 @@ def test_which_files_are_configs(tmp_path):
     ("'/results'", '"D:\\results"', 'single quotes'), ("'/results'", '"D:\\new"', 'single quotes'), ("'/results'", "'results'", 'whole path'),
     ("'/results'", "'~/results'", 'whole path'), ('remote_output:\n', 'remote_output: None\n', 'whole path'), ("'/results'", "'/a{b}'", 'cannot have {'),
     ("'/results'\n", "'/results'\ntarget_fs: True\n", 'target_fs must be a number'), ("'/results'\n", "'/results'\nprobe_filter: ProbeA\n", 'list of probes'),
+    ('  - /d', '   - /d', 'this line or one above it'), ('verbose: True', 'verbose True', 'this line or one above it'),
     ("'/results'\n", "'/results'\nper_shanks: True\n", 'Do you mean per_shank'), ('{progress_bar: False}', '4', 'job_kwargs must have'),
 ])
 def test_what_is_wrong_is_said_in_one_line(tmp_path, old, now, why):
@@ -140,6 +141,19 @@ def test_what_is_wrong_is_said_in_one_line(tmp_path, old, now, why):
     with pytest.raises(ValueError, match=why) as wrong:
         check(file)
     assert '\n' not in str(wrong.value) and 'a.yaml' in str(wrong.value)
+
+
+@pytest.mark.parametrize('folder', ['/no\u00a0break', '/\u5b9f\u9a13\u3000\u30c7\u30fc\u30bf', '/caf\u00e9', '/a b'])
+def test_folders_with_other_letters(tmp_path, folder):
+    (tmp_path / 'a.yaml').write_text(GOOD.replace("'/results'", f"'{folder}'"), encoding='utf-8')
+    assert check(tmp_path / 'a.yaml')['local_output'].parent.name == folder[1:]
+
+
+def test_which_folders_can_be_typed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'results').mkdir()
+    assert wrong_folder(str(tmp_path / 'results')) == '' and 'no folder' in wrong_folder(str(tmp_path / 'other'))
+    assert 'whole path' in wrong_folder('results')
 
 
 # ── A new session ─────────────────────────────────────────────
@@ -178,4 +192,6 @@ def test_a_new_session_has_the_settings_of_the_last_one(tmp_path):
     before = {*tmp_path.iterdir()}
     with pytest.raises(ValueError, match='editor'):
         make(tmp_path, [MORNING], fifth)
+    with pytest.raises(ValueError, match='cannot have {'):
+        make(tmp_path, [MORNING], local_output=str(tmp_path / 'a{b}'))
     assert {*tmp_path.iterdir()} == before

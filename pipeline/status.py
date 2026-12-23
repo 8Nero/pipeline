@@ -19,13 +19,15 @@ import numpy as np
 from loguru import logger
 
 from .decimation import is_decimated
-from .probe import can_read, get_layout, is_joined, list_probes, probe_to_kilosort, same_data, streams_of, to_adc_time
+from .probe import (can_read, get_layout, is_joined, list_probes, probe_to_kilosort, same_data, streams_of, to_adc_time,
+                    why_unreadable)
 from .sort import is_sorted, kilosort_fs, sorted_samples
 from .utils import (ADC, STEPS, columns, files_in, format_duration, has_step, patiently, probe_label, read_record, timestamp,
                     versions, write_record)
 
 BEAT = 5                    # seconds between two signs of life of a running job
 SILENT = 60                 # seconds without one until it counts as stopped
+ONLY_THERE = "is only on the server, and the copy would replace it"
 KEPT = ('join', 'sort')     # take long, so they are not done again as long as nothing has changed
 SETTINGS = {'join': ['target_fs'], 'sort': ['per_shank'], 'align': ['per_shank'], 'copy': ['copy_joined']}
 
@@ -74,10 +76,13 @@ def check_not_running(step: str, name: str, config: dict) -> None:
 
 def old_sorts(step: str, name: str, config: dict) -> dict[str, str]:
     """The probes with a sort of other recordings that a job would replace, or whose joined file and sync map it would replace.
-    Each with what is different. It can hold hours of work in phy."""
+    Each with what is different. Also a sort that is only on the server. It can hold hours of work in phy."""
     if step not in ('sync', 'join', 'sort'):
         return {}
     if step == 'sort':
+        if server_answers(config) and any(is_sorted(d) for d in sort_results(name, on_server(config))) \
+                and state('sort', name, config)[0] in ('', 'removed'):
+            return {name: ONLY_THERE}
         sorts = [(name, config)]
     elif other_recordings('join', name, config):
         probes = [name] if name != ADC else [d.parent.name for d in sorted(config['local_output'].glob('*/kilosort'))]
@@ -91,7 +96,7 @@ def check_sorts(step: str, name: str, config: dict) -> None:
     """Stop before a sort of other recordings is replaced without a word from you."""
     for probe, why in old_sorts(step, name, config).items():
         if not is_replaced('sort', probe, config):
-            raise ValueError(f"The sort of {probe_label(probe)} does not fit the config: it was {why}. "
+            raise ValueError(f"The sort of {probe_label(probe)} {why if why == ONLY_THERE else f'does not fit the config: it was {why}'}. "
                              "To keep it, change run_name. To replace it, set overwrite: True for one run")
 
 def check_inputs(step: str, name: str, config: dict) -> None:
@@ -189,6 +194,10 @@ def where(name: str, config: dict) -> dict:
     """The config for the place where the results of a probe are: this computer, or the server if they are only there."""
     return config if (config['local_output'] / name).is_dir() or not server_answers(config) else on_server(config)
 
+def is_elsewhere(name: str, config: dict) -> bool:
+    """Whether a probe is finished, but only on the server: by another workstation, or it was deleted here after the copy."""
+    return where(name, config) is not config and state('sort' if has_step(name, 'sort') else 'sync', name, on_server(config))[0] == 'done'
+
 def started(record: dict) -> str:
     return f"started on {record['computer']}, {record['started'][:16]}"
 
@@ -233,10 +242,15 @@ def names_and_lengths(name: str, config: dict) -> list:
 
 def other_recordings(step: str, name: str, config: dict) -> str:
     """Says so if a result was made from other recordings than those in the config."""
-    if not can_read(config):
-        return ''
-    now = names_and_lengths(name, config)
     before = read(status_file(step, name, config)).get('recordings')
+    try:
+        now = names_and_lengths(name, config)
+    except (OSError, ValueError):
+        return ''
+    if not can_read(config):        # they went away while a run goes on, which still knows them
+        return '' if before in (None, now) else "made from other recordings"
+    if before and len(now) < len(before) and [session for session, _ in before] == [Path(path).name for path in config['session_paths']]:
+        return ''       # someone has deleted this probe from the sessions since then
     if before == now and step != 'join':
         return ''
     if before is None and step == 'sort':       # without a status file, at least the length can be compared
@@ -389,8 +403,8 @@ def table(config: dict) -> str:
         text += ['', *columns([*zip(jobs, notes)])]
     if unknown:
         text += ['', "* from before there were status files, so its settings are unknown"]
-    if not can_read(config):
-        text += ['', "The sessions cannot be reached, so nothing was compared with them"]
+    if why := why_unreadable(config):
+        text += ['', f"{why}. So nothing was compared with the recordings"]
     if config.get('remote_output') is not None and not server_answers(config):
-        text += ['', f"{config['remote_output'].parent} cannot be reached, so the copies were not checked"]
+        text += ['', f"{config['remote_output'].parent} is not there yet, or it cannot be reached. So the copies were not checked"]
     return '\n'.join(text)

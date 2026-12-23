@@ -1,5 +1,6 @@
 """What a run looks like right now: read from its config, the recordings, the status files, the results and the logs.
 Nothing here changes anything. The page asks in the background, because the recordings can be on a slow server."""
+import os
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -9,12 +10,15 @@ import numpy as np
 from .. import runner
 from ..probe import get_layout, is_joined, streams_in
 from ..sort import kilosort_fs
-from ..status import KEPT, left_out, old_sorts, phy_caches, sort_results, server_answers, standings, status_file, where
+from ..status import (KEPT, is_elsewhere, left_out, old_sorts, phy_caches, sort_results, server_answers, standings, status_file,
+                      where)
 from ..utils import ADC, files_in, probe_label, read_record
 from . import configs, plots, progress
 
+GONE = 'This recording cannot be found.'
 LARGE = 1000        # µs. A pulse that lands farther away than this is not noise, some pulses must be missing
 SILENT = 10         # s. Pulses that end so long before those of the ADC were cut off, for example by a loose cable
+QUIET = 60          # s. Pulses can be switched off a little before the end of a recording, but not so long
 APART = 1           # s. All streams of a recording start together, so pulses that are farther apart belong to different chirps
 
 
@@ -61,7 +65,8 @@ class Run:
     jobs: dict = field(default_factory=dict)        # {(step, probe): Job}
     problems: list = field(default_factory=list)    # (step, probe, what it is)
     before: list = field(default_factory=list)      # how long jobs of all runs took
-    old_sorts: list = field(default_factory=list)   # probes whose sort is from other recordings and in the way
+    elsewhere: set = field(default_factory=set)     # probes that are finished, but only on the server
+    old_sorts: dict = field(default_factory=dict)   # {probe: what is wrong with its sort}, if a new one would replace it
     server: bool = True             # whether the folder for the copies can be reached
     minutes: float | None = None    # until all is done
     loses: float = 0                # minutes of work that a stop throws away
@@ -101,7 +106,7 @@ def read_sessions(paths: list[str]) -> tuple[list[Session], list[str]]:
             session.seconds = float(plots.raw_periods([path], main)[-1, 2])
             session.inputs = len(streams[ADC][0].channels) if ADC in streams else 0
         except (OSError, ValueError, LookupError) as exc:
-            session.missing = str(exc) if isinstance(exc, ValueError) else 'This recording cannot be found.'
+            session.missing = str(exc) if isinstance(exc, ValueError) and os.path.isdir(path) else GONE
         else:
             probes += [name for name in streams if name not in probes]
             session.hours = hours(path, session.seconds)
@@ -171,9 +176,13 @@ def look(path: Path, line: list[dict]) -> Run:
     stand(run, line)
     run.problems = [(step, probe, f'{probe_label(probe)} {step}: {job.why.splitlines()[0] if job.state == "failed" else job.note}')
                     for (step, probe), job in run.jobs.items() if job.state == 'failed' or job.wrong]
+    run.elsewhere = {probe for probe in run.probes if is_elsewhere(probe, config)}
     if not active and not any(session.missing for session in run.sessions):
-        out_of_date = {probe for (step, probe), job in run.jobs.items() if step == 'sort' and job.state == 'out of date'}
-        run.old_sorts = sorted(out_of_date.union(*[old_sorts(step, probe, config) for step, probe in run.jobs]))
+        old = {probe: job.why for (step, probe), job in run.jobs.items() if step == 'sort' and job.state == 'out of date'}
+        for step, probe in run.jobs:
+            if probe not in run.elsewhere:
+                old |= old_sorts(step, probe, config)
+        run.old_sorts = dict(sorted(old.items()))
     run.before = progress.earlier([*config['local_output'].parent.glob('*')])
     set_times(run)
     return run
@@ -186,6 +195,8 @@ def stand(run: Run, line: list[dict]) -> None:
                  and other['state'] in ('waiting', 'running')]
     if word in ('waiting', 'running', 'broken off'):
         run.stands = word
+    elif word in ('done', 'failed') and run.stands == 'running' and 'running' in states:
+        pass        # it has ended just now, and its jobs were read before that
     elif run.jobs:
         run.stands = 'done' if states == {'done'} else 'ready' if states == {''} else 'partly'
 
@@ -298,12 +309,14 @@ def _errors(config: dict, probe: str, periods: tuple, same: bool) -> dict:
     if same:
         pairs = zip(pieces, plots.by_recording(np.load(adc), periods))
         silent = max((theirs[-1, 1] - mine[-1, 1] for mine, theirs in pairs if len(mine) and len(theirs)), default=0)
+    quiet = max((period[2] - piece[-1, 1] for piece, period in zip(pieces, periods) if len(piece)), default=0)
     starts = [np.median(piece[:, 0] - piece[:, 1]) for piece in pieces if len(piece)]
     apart, most = float(np.abs(np.diff([0, *starts])).max(initial=0)), plots.largest(misses)
     off = micro(apart * 1e6 if apart > APART else most)
     fault = f'some pulses land {off} away from the ADC, so some must be missing' if most > LARGE else \
         f'in one recording, the pulses are paired with those of the ADC about {apart:.0f} s away' if apart > APART else \
-        f'the pulses of a recording stop {silent:.0f} s before those of the ADC' if silent > SILENT else ''
+        f'the pulses of a recording stop {silent:.0f} s before those of the ADC' if silent > SILENT else \
+        f'the pulses of a recording stop {quiet:.0f} s before it ends' if quiet > QUIET else ''
     return {'pulses': len(sync_map), 'off': off, 'fault': fault, 'misses': misses, 'drift': plots.drift(sync_map, periods),
             'map': sync_map}
 
@@ -556,9 +569,9 @@ def disk(run: Run, side: str) -> dict | None:
     folder = run.config.get(f'{side}_output')
     here, parts = run.config['local_output'], []
     if side == 'remote' and not server_answers(run.config):
-        return {'why': f'{folder.parent} cannot be reached.'}
+        return {'why': f'{folder.parent} is not there yet, or it cannot be reached.'}
     try:
-        for name in used(run) + [ADC] * (ADC in run.probes):
+        for name in [name for name in used(run) + [ADC] * (ADC in run.probes) if name not in run.elsewhere]:
             if side == 'remote' and is_joined(here / name / 'concat'):
                 need = sum(file.stat().st_size for file in files_in(here / name, left_out(name, run.config)))
             else:

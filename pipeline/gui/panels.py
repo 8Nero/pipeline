@@ -1,9 +1,9 @@
 """The lower part of the page: a panel for a probe, one for a moment of a recording, and one for a step."""
-import re
 from pathlib import Path
 
+from ..status import ONLY_THERE
 from ..utils import ADC, format_size, probe_label
-from .board import CLOSE, LEFT, RIGHT, about, colour, icon, paths
+from .board import CLOSE, LEFT, RIGHT, about, colour, icon, paths, plain
 from .draw import tag, text_field
 
 ZOOMS = [(4, '4 s'), (.4, '0.4 s'), (3e-4, '0.3 ms')]
@@ -165,34 +165,33 @@ def step_panel(page):
             why.append(note(f'{job.note[0].upper()}{job.note[1:]}.', '.wrong'))
         if step == 'copy' and not run.server:
             why.append(note('The server cannot be reached, so the copy was not checked.'))
-        again = again_button(page, step, probe) if step != 'sync' and not run.locked else []
+        possible = step == 'sort' or step != 'sync' and probe not in run.elsewhere      # the others need files that are not here
+        again = again_button(page, step, probe) if possible and not run.locked else []
         body = (why + again + body) if face == 'log' else (why + body + again)
 
     folder = run.config['local_output']
     if step == 'copy':
         foot = [place(page, run.config['remote_output'])] if run.config.get('remote_output') else []
     elif probe:
-        foot = [place(page, folder / probe / FILES[step], f'{probe}/{FILES[step]}')]
+        file = '' if step == 'align' and run.config.get('per_shank') else FILES[step]       # there is one for each shank
+        foot = [place(page, folder / probe / file, f'{probe}/{file}')]
     else:
         foot = []
     return panel(page, 'step', step.capitalize(), tools, head + [tag('div.face', *body, key=face, style=colour(run, probe) if probe else '')],
                  foot)
 
-def plain(why: str) -> str:
-    """A reason without the names that Python gives its errors, and without the place of the log, which is right below."""
-    return re.sub(r' \(see .*\)$|\b\w+(\.\w+)*(Error|Exception): ', '', why)
-
 def again_button(page, step: str, probe: str) -> list:
     """Run one job again. A sort can hold work of yours, so that needs a second click. One that has failed goes on where it was."""
-    whole = [[step, probe]]
+    run, whole = page.run, [[step, probe]]
     if page.asks == ('again', step, probe):
-        return [note('This replaces the sort, also what you changed in phy.', ''),
+        there = ' on the server' if probe in run.elsewhere or run.old_sorts.get(probe) == ONLY_THERE else ''
+        return [note(f'This replaces the sort{there}, also what you changed in phy.', ''),
                 tag('div.acts', tag('button.btn.little.first-choice', 'Replace', key='replace', disabled=not page.ripe,
                                     on_click=lambda _: page.run_again(step, probe, whole)),
                     tag('button.btn.little', 'Keep it', key='keep', on_click=lambda _: page.ask(None)))]
     if step != 'sort':
         action = lambda _: page.run_again(step, probe, whole)
-    elif page.run.jobs[step, probe].state in ('done', 'out of date') or probe in page.run.old_sorts:
+    elif run.jobs[step, probe].state in ('done', 'out of date') or probe in run.old_sorts:
         action = lambda _: page.ask(('again', step, probe))
     else:
         action = lambda _: page.run_again(step, probe, [])

@@ -16,7 +16,6 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from ..probe import can_read
 from ..run_script import LANES
 from ..status import SETTINGS, is_replaced, left_out, names_and_lengths, read, sort_results, status_file
 from ..utils import ADC, STEPS, files_in, probe_label, read_record
@@ -243,9 +242,10 @@ def earlier(outputs: list[Path | str]) -> list[dict]:
 def takes(step: str, name: str, config: dict, before: list[dict]) -> float | None:
     """About how many seconds a job takes, going by earlier ones with recordings of about this length. None if there are none.
     A job that only had to do the rest was quick, so this is not the middle one of five but the second slowest."""
-    if not can_read(config):
+    try:
+        length = sum(n for _, n in names_and_lengths(name, config))     # remembered, so this does not ask a server every second
+    except (OSError, ValueError):
         return None
-    length = sum(n for _, n in names_and_lengths(name, config))
     settings = {key: config.get(key) for key in SETTINGS.get(step, []) if name != ADC}
     alike = [job for job in before if job['step'] == step and job['adc'] == (name == ADC)]
     alike = [job for job in alike if job.get('computer') == platform.node()] or alike

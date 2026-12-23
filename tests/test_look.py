@@ -9,6 +9,7 @@ import pytest
 from conftest import pipe, write_config
 from fake_session import write_session
 from pipeline.gui import look
+from pipeline.status import ONLY_THERE
 from pipeline.utils import ADC, STEPS
 
 
@@ -35,6 +36,30 @@ def test_results_that_are_only_on_the_server(finished):
     assert look.moment(run, run.sessions[1].path, 3.0, .3)['lanes'][0][2].endswith('µs')
 
 
+def test_who_has_the_sort(finished):
+    """A probe that is finished on the server is left alone. If a part of it is here, a new sort would replace the one there."""
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeA')
+    run = seen(finished)
+    assert run.stands == 'done' and run.elsewhere == {'ProbeA'} and run.old_sorts == {}
+    assert look.disk(run, 'local') is None
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeB' / 'kilosort')
+    run = seen(finished)
+    assert run.jobs['sort', 'ProbeB'].state == 'removed' and run.elsewhere == {'ProbeA'}
+    assert run.old_sorts == {'ProbeB': ONLY_THERE}
+
+
+def test_the_end_of_a_run(finished):
+    """The line says so first. Until the jobs are read again, nothing else shows."""
+    run = seen(finished)
+    run.stands, run.jobs['copy', 'ProbeA'].state = 'running', 'running'
+    line = [{'number': 1, 'state': 'done', 'output': [str(run.config['local_output'])]}]
+    look.stand(run, line)
+    assert run.stands == 'running'
+    run.jobs['copy', 'ProbeA'].state = 'done'
+    look.stand(run, line)
+    assert run.stands == 'done'
+
+
 def test_the_server_is_away(finished, capsys):
     """The status files on this computer still say what was copied. The rest goes on as usual."""
     (finished / 'remote').rename(finished / 'gone')
@@ -42,7 +67,7 @@ def test_the_server_is_away(finished, capsys):
     assert states(run) == ALL_DONE and not run.server
     assert 'cannot be reached' in look.disk(run, 'remote')['why']
     pipe(finished / 'config.yaml', '--status')
-    assert 'remote cannot be reached, so the copies were not checked' in capsys.readouterr().out
+    assert 'remote is not there yet, or it cannot be reached. So the copies were not checked' in capsys.readouterr().out
 
 
 def test_earlier_runs_say_how_long_it_takes(finished, sessions):
@@ -86,7 +111,8 @@ def test_a_session_that_cannot_be_read(tmp_path, sessions):
     shutil.copytree(node / 'experiment1', node / 'experiment2')
     write_config(tmp_path, [sessions[0], '/not/here', str(tmp_path / 'stopped')])
     run = seen(tmp_path)
-    assert run.sessions[0].missing == '' and 'more than one experiment' in run.sessions[2].missing
+    assert run.sessions[0].missing == '' and run.sessions[1].missing == look.GONE
+    assert 'more than one experiment' in run.sessions[2].missing
     assert 'more than one experiment' in look.moment(run, str(tmp_path / 'stopped'), 1.0, .3)['why']
 
     write_session(tmp_path / 'less')
@@ -150,6 +176,14 @@ def test_a_sync_that_cannot_be_right(finished, monkeypatch):
     monkeypatch.setattr(look, 'SILENT', 2)
     assert 'stop 3 s before those of the ADC' in problem(good[good[:, 1] < good[-1, 1] - 3])
 
+    monkeypatch.setattr(look, 'QUIET', 2)
+    adc = finished / 'local' / 'test' / ADC / 'sync_map.npy'        # its cable is loose, so the map of every probe ends there
+    whole = np.load(adc)
+    np.save(adc, whole[whole[:, 1] < whole[-1, 1] - 3])
+    np.save(file, good[good[:, 1] < good[-1, 1] - 3])
+    assert [what[1] for what in seen(finished).problems][0] == 'ProbeA' and 'before it ends' in seen(finished).problems[0][2]
+
+    np.save(adc, whole)
     np.save(file, good)
     assert not seen(finished).problems
 

@@ -80,12 +80,22 @@ def list_probes(config: dict) -> list[str]:
                 names.append(name)
     return names
 
-def can_read(config: dict) -> bool:
-    """Whether all sessions can be reached from here, and are complete."""
+def why_unreadable(config: dict) -> str:
+    """Why the sessions cannot be read from here. Nothing if all of them are there and complete."""
+    away = "The sessions cannot be reached"
     try:
-        return all(Path(path).exists() and streams_in(path) for path in config['session_paths'])    # streams_in remembers
-    except (OSError, ValueError):
-        return False
+        for path in config['session_paths']:
+            if not Path(path).exists():     # streams_in remembers
+                return away
+            streams_in(path)
+    except ValueError as exc:
+        return str(exc)
+    except OSError:
+        return away
+    return ''
+
+def can_read(config: dict) -> bool:
+    return not why_unreadable(config)
 
 def streams_of(name: str, config: dict) -> dict[str, list[Stream]]:
     """What there is of a probe, or of the ADC, in each session."""

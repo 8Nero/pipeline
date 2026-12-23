@@ -9,7 +9,7 @@ from loguru import logger
 
 from . import operations
 from .probe import list_probes
-from .status import check_sorts, done_since, table
+from .status import check_sorts, done_since, is_elsewhere, table
 from .utils import (STEPS, add_choice, check_gpu, copy_to_remote, has_step, load_config, probe_label, setup_logger,
                     setup_pipeline)
 
@@ -34,9 +34,13 @@ def choose(config: dict, only: list[str] | None = None, probes: list[str] | None
     if unknown:
         raise argparse.ArgumentError(None, f"no {', '.join(unknown)} in these sessions, only {', '.join(labels)}")
     names = [name for label, name in labels.items() if not probes or label in probes or name in probes]
+    there = [name for name in names if is_elsewhere(name, config)] if not probes and config['overwrite'] is not True else []
+    if there:
+        logger.info(f"Finished on the server already: {', '.join(map(probe_label, there))}. "
+                    "To do it again here, use --probes and overwrite: True")
 
-    jobs = plan(names, steps)
-    if not jobs:
+    jobs = plan([name for name in names if name not in there], steps)
+    if not jobs and not there:
         raise argparse.ArgumentError(None, "nothing to do for these steps and probes")
     if config.get('copy_mode') == 'prompt':
         jobs.sort(key=lambda job: job[0] == 'copy')     # it waits for an answer, so nothing may come after it

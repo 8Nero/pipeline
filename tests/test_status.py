@@ -3,6 +3,7 @@ import os
 import shutil
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -302,9 +303,57 @@ def test_work_in_phy_is_not_on_the_server_yet(finished):
 
 def test_copying_what_is_not_here_leaves_the_server_alone(finished):
     shutil.rmtree(finished / 'local' / 'test' / 'ProbeB')
-    assert pipe(finished / 'config.yaml', '--only', 'copy') == 1
+    assert pipe(finished / 'config.yaml', '--only', 'copy') == 0
+    assert pipe(finished / 'config.yaml', '--only', 'copy', '--probes', 'ProbeB') == 1
     assert read(finished / 'remote' / 'test' / 'ProbeB' / 'status' / 'copy.json')['state'] == 'done'
     assert not (finished / 'local' / 'test' / 'ProbeB').exists()
+
+
+def test_a_sort_that_is_only_on_the_server_is_not_replaced(finished, sessions, capfd):
+    """It is from another workstation, or it was deleted here after the copy. It can hold hours of work in phy."""
+    config, there = finished / 'config.yaml', finished / 'remote' / 'test' / 'ProbeA'
+    mine = there / 'kilosort' / 'cluster_group.tsv'
+    mine.write_text(mine.read_text() + '99\tgood\n')
+    before = results(there)
+
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeA')
+    assert pipe(config) == 0        # the other probe goes on
+    assert not (finished / 'local' / 'test' / 'ProbeA').exists()
+    assert pipe(config, '--probes', 'ProbeA') == 1 and 'only on the server' in capfd.readouterr().err
+
+    assert pipe(write_config(finished, sessions, remote_output=None), '--probes', 'ProbeA', '--only', 'join') == 0
+    assert pipe(write_config(finished, sessions)) == 1          # now a part of it is here
+    assert results(there) == before and mine.read_text().endswith('99\tgood\n')
+
+    assert pipe(write_config(finished, sessions, overwrite=True), '--probes', 'ProbeA') == 0
+    assert '99\tgood' not in mine.read_text()
+
+    shutil.rmtree(finished / 'local' / 'test')
+    assert pipe(write_config(finished, sessions)) == 0 and 'Finished on the server already: ' in capfd.readouterr().err
+    assert not (finished / 'local' / 'test' / 'ProbeA').exists()
+
+
+def test_the_recordings_go_away_while_a_run_goes_on(finished, sessions, tmp_path):
+    """The run still knows them, so the results of other recordings do not pass for the ones of these."""
+    raw = [shutil.copytree(path, tmp_path / 'raw' / f'other_{i}') for i, path in enumerate(sessions)]
+    config = load_config(write_config(finished, [str(path) for path in raw][::-1])) | {'overwrite': [['sort', 'ProbeB']]}
+    assert state('join', 'ProbeB', config)[0] == 'out of date'
+    shutil.rmtree(tmp_path / 'raw')
+    assert state('join', 'ProbeB', config)[0] == 'out of date'
+    with pytest.raises((OSError, ValueError)):
+        operations.join('ProbeB', config)
+    assert (finished / 'local' / 'test' / 'ProbeB' / 'kilosort' / 'params.py').exists()
+
+
+def test_a_probe_that_was_deleted_from_the_recordings(finished, sessions, tmp_path):
+    """Its results are still right."""
+    raw = [shutil.copytree(path, tmp_path / 'raw' / Path(path).name) for path in sessions]
+    for path in raw:
+        shutil.rmtree(next(path.rglob('continuous/OneBox-100.ProbeB')))
+    config = write_config(finished, [str(path) for path in raw])
+    assert states(config, 'ProbeB') == ALL_DONE
+    config = write_config(finished, [str(path) for path in raw][::-1])
+    assert states(config, 'ProbeB')['sort'] == 'out of date'
 
 
 def test_a_first_copy_asks_nothing(finished, sessions, tmp_path, monkeypatch):

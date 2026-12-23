@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -35,7 +36,8 @@ def home(tmp_path, monkeypatch):
     os.chdir(here)
     for run in reversed(runner.line()):
         if run['state'] in ('waiting', 'running'):
-            runner.stop(run['number'])
+            with suppress(ValueError):      # it has ended just now
+                runner.stop(run['number'])
 
 
 class Window:
@@ -263,6 +265,39 @@ def test_the_first_session(tmp_path, sessions):
     on_page(folder, steps)
 
 
+def test_a_new_session_beside_a_broken_config(tmp_path, sessions):
+    """A wrong folder stays in its field, so you can correct it."""
+    folder, raw = tmp_path / 'configs', Path(sessions[0]).parent
+    write_config(folder, sessions[:1]).rename(folder / 'good.yaml')
+    os.utime(folder / 'good.yaml', (1, 1))
+    broken = '"D:\\data"'
+    (folder / 'broken.yaml').write_text(f'run_name: x\nsession_paths: []\nlocal_output: {broken}\n', encoding='utf-8')
+
+    async def steps(window):
+        await window.see('needs single quotes', 'p.wrong')
+        await window.click('broken', aria_expanded='false')
+        await window.click('+ New session')
+        await window.type('Recordings', str(tmp_path / 'nowhere'))
+        await window.see('There is no folder', 'h2')
+        assert window.find('Recordings', 'label')[0].default_slot.children[1].props['^value'] == str(tmp_path / 'nowhere')
+        await window.type('Recordings', str(raw))
+        await window.click('recording_1', 'button.day')
+        await window.see('Start')
+        new, = {*folder.iterdir()} - {folder / 'good.yaml', folder / 'broken.yaml'}
+        assert load_config(new)['local_output'].parent == folder / 'local'
+
+        # Only the broken one is left, so it asks for the folders
+        for file in (new, folder / 'good.yaml'):
+            file.unlink()
+        await window.click('recording_1', aria_expanded='false')
+        await window.click('+ New session')
+        await window.type('Results', str(tmp_path / 'nowhere'))
+        await window.click('recording_0', 'button.day')
+        await window.see('There is no folder', 'p.toast')
+        assert [file.name for file in folder.glob('*.yaml')] == ['broken.yaml']
+    on_page(folder, steps)
+
+
 # ── A run ─────────────────────────────────────────────────────
 
 def test_start_stop_and_go_on(tmp_path, sessions, monkeypatch):
@@ -341,6 +376,67 @@ def test_an_answer_counts_only_for_what_was_asked(finished, sessions):
     on_page(finished, steps)
 
 
+def test_the_question_goes_when_it_is_no_longer_true(finished, sessions):
+    """The config can also be changed in another window, or in an editor."""
+    async def steps(window):
+        await window.see('All done')
+        write_config(finished, sessions[:1])
+        await window.see('ProbeB, sort: out of date', 'button.cell')
+        await window.click('Continue')
+        await window.see('Replace the sort of ProbeA, ProbeB?')
+        write_config(finished, sessions)
+        await window.see('All done')
+        assert not window.find('Replace the sort') and runner.line() == []
+    on_page(finished, steps)
+
+
+def test_what_is_only_on_the_server_stays_as_it_is(finished, monkeypatch):
+    """ProbeA was sorted on another workstation, and someone has worked on it in phy."""
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeA')
+    mine = finished / 'remote' / 'test' / 'ProbeA' / 'kilosort' / 'cluster_group.tsv'
+    mine.write_text(mine.read_text() + '99\tgood\n')
+    here = finished / 'local' / 'test' / 'ProbeB' / 'kilosort' / 'cluster_group.tsv'
+    os.utime(here, (time.time() + 60,) * 2)     # changed in phy since the copy
+    monkeypatch.setattr(page, 'FULL', 1)
+
+    async def steps(window):
+        await window.click('Continue')
+        await window.see('All done', seconds=60)
+        assert not (finished / 'local' / 'test' / 'ProbeA').exists()
+        await window.click('ProbeA, copy: done')
+        await window.see('on the server', 'section.mod.step')
+        assert not window.find('Run again')
+        await window.click('ProbeA, sort: done')
+        await window.click('Run again')
+        await window.see('This replaces the sort on the server')
+        await window.click('Keep it')
+        assert len(runner.line()) == 1 and '99\tgood' in mine.read_text()
+
+        shutil.rmtree(finished / 'local' / 'test' / 'ProbeB' / 'kilosort')
+        await window.click('Continue')
+        await window.see('Replace the sort of ProbeB? It is only on the server')
+    on_page(finished, steps)
+
+
+def test_a_run_that_does_not_get_to_its_first_step(tmp_path, sessions):
+    folder, raw = tmp_path / 'new', tmp_path / 'raw'
+    shutil.copytree(sessions[0], raw / 'one')
+    config = write_config(folder, [str(raw / 'one')])
+
+    async def steps(window):
+        await window.see('Start')
+        number = runner.add(str(config), again=[])
+        runner.stop(number)
+        raw.rename(tmp_path / 'away')
+        runner.start(number)
+        await window.until(lambda: runner.line()[0]['state'] == 'failed', 60)
+        (tmp_path / 'away').rename(raw)
+        await window.see('The last run failed Sessions not found')
+        await window.click('test', aria_expanded='false')
+        await window.see('failed', 'div.ses')
+    on_page(folder, steps)
+
+
 def test_only_what_is_missing_is_done_again(tmp_path, sessions, monkeypatch):
     """Your work in phy stays in every shank that was sorted, also if the config says overwrite: True."""
     monkeypatch.setenv('KILOSORT_FAILS_FOR', 'shank_1')
@@ -390,6 +486,57 @@ def test_a_click_belongs_to_the_session_where_it_was_made(tmp_path, sessions, mo
     on_page(folder, steps, '/?run=first.yaml')
 
 
+def test_a_folder_that_takes_a_moment_to_answer(tmp_path, sessions, monkeypatch):
+    """It belongs to the session where you typed it, and to the run that you start next. A wrong one stops this run."""
+    folder, real = tmp_path / 'new', page.configs.wrong_folder
+    for name in ('second', 'first'):
+        write_config(folder, sessions, run_name=name).rename(folder / f'{name}.yaml')
+    for name in ('one', 'two'):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(page.configs, 'wrong_folder', lambda path: time.sleep(.5) or real(path))
+    to = lambda name: load_config(folder / f'{name}.yaml')['remote_output'].parent.name
+
+    async def steps(window):
+        await window.click('Copy', 'button.sh')
+        await window.type('Folder for the copy', str(tmp_path / 'one'))
+        await window.click('first', aria_expanded='false')
+        await window.click('second', aria_current='false')
+        await window.until(lambda: to('first') == 'one')
+        await window.click('Copy', 'button.sh')
+        await window.type('Folder for the copy', str(tmp_path / 'nowhere'))
+        await window.click('Start')
+        await window.see('There is no folder', 'p.toast')
+        await asyncio.sleep(.5)
+        assert to('second') == 'remote' and window.find('Start') and runner.line() == []
+        await asyncio.sleep(1)
+        await window.type('Folder for the copy', str(tmp_path / 'two'))
+        await window.click('Start')
+        await window.until(lambda: runner.line())
+        assert to('second') == 'two' and runner.line()[0]['output'][1] == str(tmp_path / 'two' / 'second')
+    on_page(folder, steps, '/?run=first.yaml')
+
+
+def test_a_new_session_on_a_slow_server(finished, sessions, monkeypatch):
+    """Keep both starts the new run although its board takes long, and a day is taken although the page is busy."""
+    slow = page.look.look
+    monkeypatch.setattr(page, 'PATIENCE', .1)
+
+    async def steps(window):
+        await window.see('All done')
+        write_config(finished, sessions[:1])
+        await window.see('ProbeB, sort: out of date', 'button.cell')
+        monkeypatch.setattr(page.look, 'look', lambda *args: time.sleep(1.5) or slow(*args))
+        await window.click('Continue')
+        await window.click('Keep both')
+        await window.until(lambda: [run['name'] for run in runner.line()] == ['test_run2'])
+        await window.click('ProbeB', 'button.sw', seconds=60)
+        await window.click('test_run2', aria_expanded='false')
+        await window.click('+ New session')
+        await window.click('recording_1', 'button.day', seconds=60)
+        await window.until(lambda: len([*finished.glob('*.yaml')]) == 3)
+    on_page(finished, steps)
+
+
 def test_a_server_that_does_not_answer(tmp_path, sessions, monkeypatch):
     """It stops one session, and not the page."""
     folder, answer, real = tmp_path / 'new', threading.Event(), page.look.look
@@ -412,6 +559,27 @@ def test_a_server_that_does_not_answer(tmp_path, sessions, monkeypatch):
         await asyncio.sleep(.5)
         assert window.find('good', aria_expanded='false')
     on_page(folder, steps, '/?run=bad.yaml')
+
+
+def test_many_clicks_while_the_server_does_not_answer(finished, monkeypatch):
+    """What is on this computer still shows."""
+    answer = threading.Event()
+    monkeypatch.setitem(page.look.ASK, 'moment', lambda *args: answer.wait(60) and {})
+    monkeypatch.setattr(page, 'PATIENCE', .1)
+
+    async def steps(window):
+        try:
+            await window.see('All done')
+            plot = await window.see('ProbeB during 1', 'button.st')
+            for i in range(12):
+                window.event(plot, 'click', i / 20)
+                await asyncio.sleep(.02)
+            await window.see('Waiting for the server', 'p.toast')
+            await window.click('ProbeA, sort: done')
+            await window.see('good of 4 units')
+        finally:
+            answer.set()
+    on_page(finished, steps)
 
 
 def test_a_probe_that_is_gone_while_its_panel_is_open(tmp_path, sessions):
