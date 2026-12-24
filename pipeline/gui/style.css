@@ -155,13 +155,40 @@ button.news:hover{background:color-mix(in srgb,var(--ink) 9%,transparent)}
 .cell.run.pick::after,.cell.bad.pick::after{inset:-3px;box-shadow:0 0 0 1.5px #15201a,inset 0 0 0 3px var(--look)}
 .cell svg{width:16px;fill:none;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
 
-/* a new session, or nothing yet */
+/* nothing yet */
 .start{grid-column:1/-1;justify-self:center;width:min(620px,100%);min-height:min(440px,58svh);display:grid;align-content:center;gap:10px;padding:16px 4px}
-.start h2{font-size:20px;font-weight:700;line-height:1.2;margin-top:14px}
-.day{display:grid;grid-template-columns:4.4em minmax(0,1fr) auto;gap:4px 10px;align-items:baseline;width:100%;padding:15px 16px;border-radius:8px;background:var(--tile);text-align:left}
-.day:hover{box-shadow:inset 0 0 0 2px var(--soft)}
-.day i{font-style:normal}
-.day span{display:flex;flex-wrap:wrap;gap:2px 18px;font-weight:600}
+/* a new session: the board as it will be. Nothing on it can be clicked yet */
+.ahead .rh,.ahead .sh{display:grid;align-content:center}
+.ahead .st{cursor:default}
+.ahead .nm{margin-left:0}.ahead .nm:hover{background:none}
+.waits{flex:1}
+.ahead .sh:hover:not(.off){background:var(--ground)}.ahead .sh:hover small{color:var(--soft)}
+.ahead .cell:hover{box-shadow:none}
+.ahead .has{background:color-mix(in srgb,var(--p) 26%,var(--card))}.ahead .adc .has{background:var(--tile)}
+.waits .st svg{left:-6%;width:112%}
+.waits .st path{stroke-width:2}
+.waits .one svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(-4.6%) scaleX(1.03)}
+.waits .two svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(3.8%) scaleX(.97)}
+@keyframes into-line{from{transform:var(--off)}}
+
+.tray.setup{grid-template-columns:minmax(0,1fr) minmax(420px,min(38% + 34px,734px))}
+.pickable{display:flex;gap:8px}.pickable .btn{flex:none;min-height:40px}
+.setup .wrong{margin-left:106px;font-size:15px}
+.days{display:grid;gap:4px;max-height:max(220px,100svh - 560px);overflow:auto;margin:0 -8px;padding:0 8px}
+.date{display:grid;grid-template-columns:6em minmax(0,1fr);gap:10px;align-items:start;padding:6px 0;border-top:1px solid var(--tile)}
+.date:first-child{border-top:0}
+.all{display:flex;align-items:baseline;gap:8px;min-height:44px;line-height:44px;border-radius:7px;text-align:left;font-weight:600;white-space:nowrap}
+button.all small{text-decoration:underline;text-underline-offset:3px}
+button.all:hover:not(:disabled) small{color:var(--ink)}
+.takes{display:flex;flex-wrap:wrap;gap:6px}
+.take{display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 14px 4px 10px;border-radius:7px;background:var(--tile);font-weight:600;text-align:left;line-height:1.2;overflow-wrap:anywhere}
+.take small{margin-left:8px;white-space:nowrap}
+.take:hover:not(:disabled){box-shadow:inset 0 0 0 2px var(--soft)}
+.take:disabled{opacity:.55}
+.box{flex:none;width:20px;height:20px;border-radius:5px;border:2px solid var(--soft);background:var(--card);display:grid;place-items:center}
+.box svg{width:12px;fill:none;stroke:var(--card);stroke-width:3;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}
+.take[aria-checked=true]{box-shadow:inset 0 0 0 2px var(--ink)}
+.take[aria-checked=true] .box{background:var(--ink);border-color:var(--ink)}.take[aria-checked=true] .box svg{visibility:visible}
 
 /* ---------- three panels below, one for each direction of the board ---------- */
 .tray{display:grid;grid-template-columns:clamp(270px,22vw,380px) minmax(0,1fr) clamp(340px,29vw,470px);gap:14px;margin-top:14px;align-items:stretch}
@@ -270,6 +297,8 @@ input:disabled{opacity:.6}
   .pipes{grid-column:1/-1;margin-top:14px}
   .who{display:block;flex:none;width:123px;padding-left:48px;font-weight:600;overflow:hidden;text-overflow:ellipsis}
   .tray{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
+  .tray.setup{grid-template-columns:minmax(0,1fr)}
+  .ahead .who{padding-left:8px}
   .mod.probe{grid-column:1;grid-row:2}.mod.step{grid-column:2;grid-row:2}.mod.moment{grid-column:1/-1;grid-row:1}
 }
 @media(max-width:680px){
@@ -283,4 +312,4 @@ input:disabled{opacity:.6}
 /* words in small cells get smaller first, then only the bar or the mark is left */
 @container (max-width:72px){.cell.run span{font-size:13px}}
 @container (max-width:70px){.cell span{font-size:13px}}
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(prefers-reduced-motion:reduce){*,::before,::after{transition:none!important;animation:none!important}}

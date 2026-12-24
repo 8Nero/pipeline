@@ -108,6 +108,12 @@ def happened(element: ui.element, event: str, value):
         return action(value)
 
 
+def folder_field(page, label: str, value: str, on_change, **attributes) -> Tag:
+    """A text field for a folder, with a button that opens the window of the system to choose one. on_change: async"""
+    off = attributes.get('disabled', False)
+    return tag('div.pickable', text_field(value, on_change, aria_label=label, **attributes),
+               tag('button.btn.little', 'Browse', disabled=off, aria_label=f'Browse: {label}', on_click=lambda _: page.browse(label, value, on_change)))
+
 def text_field(value, on_change, **attributes) -> Tag:
     """A field to type in. It tells its value when you press Enter or leave it. Without quotes around it, because "Copy as path"
     in Windows adds them."""

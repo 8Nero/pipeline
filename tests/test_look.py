@@ -196,6 +196,7 @@ def test_one_damaged_file_does_not_hide_the_rest(finished, file, step, state, sh
         run = seen(finished)
         assert run.jobs[step, 'ProbeA'].state in (state, 'out of date')
         assert run.jobs[step, 'ProbeA'].shows == shows or not content
+        assert run.jobs[step, 'ProbeA'].wrong == (run.jobs[step, 'ProbeA'].shows == 'unreadable') == any('cannot be read' in why for *_, why in run.problems)
         assert states(run, 'ProbeB') == ALL_DONE
         for ask in ('sync', 'sort', 'align'):
             assert 'ProbeB' in look.strips(run, ask)['rows']

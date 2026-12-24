@@ -277,22 +277,42 @@ def new_name(sessions: list[str]) -> str:
     """What the names of all recordings have in common, and the day: mouse12_2026-11-18"""
     return re.sub(r'[^\w.-]', '', '_'.join([*common(sessions), day_of(sessions[0])]).lower())[:60].strip('_.-') or 'session'
 
+def output(text: str) -> Path:
+    """The folder for the results that a config names, as load_config() works it out."""
+    said = written(text)
+    return Path(said['local_output']).resolve() / said['run_name'].strip().lower().replace(' ', '_')
+
+def shared(path: Path, before: str, after: str, active: list[str], renamed: bool) -> str:
+    """Why a config cannot change like this: another session has the folder that its results would go to, and a run is known by
+    this folder. active: such folders of the runs in the line. renamed: then it cannot take over results that are there either."""
+    new = output(after)
+    if new == output(before):
+        return ''
+    if str(new) in active or any(value_of(other, 'local_output') == new for other in find(path.parent) if other != path):
+        return f"Another session is called {new.name} and has its results in {new.parent}"
+    if renamed and new.is_dir() and any(new.iterdir()):
+        return f"There are results called {new.name} in {new.parent} already"
+    return ''
+
 def free_name(name: str, folder: Path, *results: Path | None) -> str:
     """This name, with a number if there is a config or a folder with results of this name already, here or on the server."""
-    first, number = re.sub(r'_run\d+$', '', name), 1
-    while (folder / f'{name}.yaml').exists() or any((place / name).exists() for place in results if place):
+    first, number, called = re.sub(r'_run\d+$', '', name), 1, {value_of(path, 'run_name') for path in find(folder)}
+    while name in called or (folder / f'{name}.yaml').exists() or any((place / name).exists() for place in results if place):
         number += 1
         name = f'{first}_run{number}'       # and not -2, because a date can end like that
     return name
 
-def make(folder: Path, sessions: list[str], like: Path | None = None, **values) -> Path:
-    """Write the config of a new session, with the settings of another one."""
+def make(folder: Path, sessions: list[str], like: Path | None = None, name: str = '', **values) -> Path:
+    """Write the config of a new session, with the settings of another one. Without a name it gets one from its recordings."""
     text = read(like) if like else NEW
     old = written(text) | values
     results = [Path(old[place]) for place in ('local_output', 'remote_output') if old.get(place)]
-    name = free_name(new_name(sessions), folder, *results)
-    if why := wrong_name(name):
+    name = name or new_name(sessions)
+    if why := wrong_name(name):     # first, because free_name() looks for a folder of this name
         raise ValueError(why)
+    name = free_name(name, folder, *results)
+    if old.get('remote_output') and 'copy_mode' not in old:
+        values['copy_mode'] = 'newer'
     values |= {'run_name': name, 'session_paths': sessions, 'probe_filter': None, 'overwrite': False}
     text = change(text, **values)
     if why := wrong_paths(written(text)):

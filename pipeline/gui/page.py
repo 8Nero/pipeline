@@ -1,7 +1,7 @@
 """The page of the pipeline. It shows how every run is, and starts and stops them through the runner.
 
-    gui                 for the configs in this folder
-    gui D:\\configs      for the configs in another one
+    gui                 set up sessions on the page. It keeps them itself, nobody has to write a config
+    gui D:\\configs      show the runs of your own config files instead
 
 It opens in the browser of this computer, and nobody can reach it from outside. The runs do not need it: they go on when
 the page or this window is closed.
@@ -44,9 +44,13 @@ LINE, LOOKS, RESULTS, SERVER, DEEDS = (ThreadPoolExecutor(many) for many in (1, 
 
 
 def notes() -> Path:
-    """Where the page remembers the folder with the configs and the one with the recordings. In a folder of its own, because
-    every .json file in the folder of the runner is a run."""
+    """Where the page remembers the folder with the recordings. In a folder of its own, because every .json file in the folder
+    of the runner is a run."""
     return runner.file(0, 'json').parent / 'page' / 'folders.json'
+
+def home() -> Path:
+    """Where the page keeps the sessions that were set up on it. The runner needs a config of each, but nobody has to see it."""
+    return notes().with_name('sessions')
 
 def memory() -> dict:
     return read_record(notes())
@@ -56,6 +60,41 @@ def remember(**values) -> None:
 
 def in_words(exc: Exception) -> str:
     return f'{exc.strerror}: {exc.filename}' if isinstance(exc, OSError) and exc.strerror else str(exc)
+
+def pick_folder(title: str, start: str) -> str:
+    """Let the person choose a folder in a window of the system. A browser never tells where a folder is, but the page is always on
+    the same computer. In a program of its own, because such a window has to be in the main thread. Nothing if they cancel."""
+    start = next((str(place) for place in (Path(start), *Path(start).parents) if place.is_absolute() and place.is_dir()), str(Path.home()))
+    command = ['osascript', '-e', PICK_MAC] if sys.platform == 'darwin' else [sys.executable, '-c', PICK]
+    done = subprocess.run([*command, title, start], capture_output=True, stdin=subprocess.DEVNULL, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+    if done.returncode:
+        logger.debug(done.stderr.decode('utf-8', 'replace'))
+        raise RuntimeError("The window to choose a folder does not open here. Type or paste the folder instead")
+    found = done.stdout.decode('utf-8').strip('\r\n')
+    return str(Path(found)) if found else ''
+
+PICK = """
+import sys, tkinter
+from tkinter import filedialog
+root = tkinter.Tk()
+root.withdraw()
+root.attributes('-topmost', True)       # or it would open behind the browser
+print(filedialog.askdirectory(parent=root, title=sys.argv[1], initialdir=sys.argv[2], mustexist=True) or '')
+"""
+PICK_MAC = """
+on run argv
+    activate
+    try
+        return POSIX path of (choose folder with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)))
+    on error number -128
+        return ""
+    end try
+end run
+"""
+
+def pattern() -> Path | None:
+    """The latest config that can be read. A new session gets its settings."""
+    return next((path for path in configs.find(Path.cwd()) if configs.value_of(path, 'run_name')), None)
 
 async def aside(where: ThreadPoolExecutor, fn, *args):
     """Do something in a thread, so the page goes on."""
@@ -95,7 +134,13 @@ class Page:
         self.raw = memory().get('raw', '')      # the folder with the recordings
         self.fresh = None               # recordings that could be added
         self.away = ''                  # why their folder cannot be read
-        self.first = {'local_output': '', 'remote_output': ''}      # for the very first config
+        self.own = Path.cwd() == home().resolve()     # whether the page keeps the sessions, or shows configs that someone wrote
+        self.picked = set()             # paths of the recordings for a new session
+        self.called = ''                # its name, if you have typed one
+        self.usual = {}                 # the folders of the latest session, a new one gets the same
+        self.places = {}                # those that you have typed instead
+        self.unfit = {}                 # {setting: why this folder cannot be used}
+        self.picking = False            # whether the window to choose a folder is open
         self.dragged = None
         self.root = ui.element('div')
 
@@ -139,19 +184,22 @@ class Page:
     async def read_fresh(self) -> None:
         turn, found = self.turn, await aside(RESULTS, self.others, self.run if self.path else None, self.raw)
         if turn == self.turn:
-            self.fresh, self.raw, self.away = found
+            self.fresh, self.raw, self.away, self.usual = found
 
     @staticmethod
-    def others(run: look.Run | None, raw: str) -> tuple[list, str, str]:
+    def others(run: look.Run | None, raw: str) -> tuple[list, str, str, dict]:
         """Recordings that could be added: to this session from the folders of its recordings, or to a new one from the folder raw.
-        Also this folder, and why it cannot be read."""
+        Also this folder, why it cannot be read, and the folders that the latest session writes to."""
         if run:
             mine = [session.path for session in run.sessions]
-            return look.new_recordings(list(dict.fromkeys(str(Path(path).parent) for path in mine)), set(mine)), raw, ''
+            return look.new_recordings(list(dict.fromkeys(str(Path(path).parent) for path in mine)), set(mine)), raw, '', {}
         known = [path for file in configs.find(Path.cwd()) for path in configs.value_of(file, 'session_paths') or []]
         raw = raw or (str(Path(known[0]).parent) if known else '')
         away = configs.wrong_folder(raw) if raw else ''
-        return look.new_recordings([raw], set(known)) if raw and not away else [], raw, away
+        like = pattern()
+        usual = configs.written(configs.read(like)) if like else {}
+        return look.new_recordings([raw], set(known)) if raw and not away else [], raw, away, \
+            {name: usual.get(name) or '' for name in ('local_output', 'remote_output')}
 
     async def read(self) -> None:
         """How the run is. Compares everything only if a status file or the config has changed, or now and then."""
@@ -223,11 +271,11 @@ class Page:
         elif self.path:
             below = [tag('section.board', tag('div.start', tag('p.wrong', self.trouble) if self.trouble else tag('p.note', 'Reading …')))]
         else:
-            below = [board.new_session(self)]
+            below = board.new_session(self)
         says = self.message or ('Waiting for the server …' if self.late else '')
         toast = tag(f'p.toast{".bad" if self.wrong and self.message else ""}', says, role='status', key='toast') if says else None
         content = [board.top(self), *below, toast]
-        draw(self.root, [tag('main.busy' if self.run and panels.opened(self) else 'main', *content)])
+        draw(self.root, [tag('main.busy' if not self.path or self.run and panels.opened(self) else 'main', *content)])
 
     # ── Small steps ──────────────────────────────────────────
 
@@ -281,13 +329,15 @@ class Page:
         self.known, self.past, self.future, self.asks = {}, [], [], None
         self.listing = self.adding = False
         self.fresh, self.open = None, dict.fromkeys(self.open)
+        self.picked, self.called, self.places, self.unfit = set(), '', {}, {}
         self.name_it()
         self.paint()
         self.soon(self.tick())
 
     def name_it(self) -> None:
         """The address says which session it is, so it stays the same when the browser loads the page again."""
-        ui.navigate.history.replace(f'/?run={quote(self.path.name)}' if self.path else '/')
+        with self.root:     # the button that was pressed can be gone by now
+            ui.navigate.history.replace(f'/?run={quote(self.path.name)}' if self.path else '/')
 
     def open_list(self, _=None) -> None:
         self.listing = not self.listing
@@ -342,6 +392,11 @@ class Page:
         self.open['step'], self.asks = (step, probe), None
         self.paint()
 
+    def open_settings(self, step: str) -> None:
+        if (self.open['step'] or ('',))[0] != step:
+            self.open_step(step)
+        self.set_face('settings')
+
     def set_face(self, face: str) -> None:
         self.face = face
         self.paint()
@@ -373,6 +428,10 @@ class Page:
 
     # ── The config ───────────────────────────────────────────
 
+    def active(self) -> list[str]:
+        """The folders of the runs that are in the line now."""
+        return [run['output'][0] for run in self.line if run['state'] in ('waiting', 'running')]
+
     async def change(self, values, of: tuple | None = None) -> None:
         """Change the config. values: a function that gets the config as it is by then, and returns what is new in it.
         of: the config and its texts for undo and redo, if you may have opened another one meanwhile."""
@@ -383,6 +442,9 @@ class Page:
                 before = configs.read(path)
                 after = configs.change(before, **values(configs.check(path)))
                 if why := configs.wrong_paths(configs.written(after)):
+                    raise ValueError(why)
+                renamed = configs.written(after).get('run_name') != configs.written(before).get('run_name')
+                if why := configs.shared(path, before, after, self.active(), renamed):
                     raise ValueError(why)
                 if after != before:
                     configs.write(path, after, before)
@@ -402,6 +464,8 @@ class Page:
     def step(self, path: Path, source: list, target: list, which: int) -> None:
         """One change back or forth. Not if the file is different from how this page has left it."""
         if source:
+            if why := configs.shared(path, source[-1][1 - which], source[-1][which], self.active(), renamed=False):
+                raise ValueError(why)
             configs.write(path, source[-1][which], source[-1][1 - which])
             target.append(source.pop())
 
@@ -479,47 +543,90 @@ class Page:
             return self.say(why, wrong=True)
         await self.change(lambda config: {'run_name': name})
 
-    async def make(self, sessions: list[str]) -> None:
-        """A new session, with the settings of the latest one."""
-        if self.making:
-            return
-        made = []
+    # ── A new session ────────────────────────────────────────
 
-        def go():
-            like = next((path for path in configs.find(Path.cwd()) if configs.value_of(path, 'run_name')), None)
-            values = {} if like else {name: folder or None for name, folder in self.first.items()}
-            for folder in filter(None, values.values()):
-                if why := configs.wrong_folder(folder):
-                    raise ValueError(why)
-            made.append(configs.make(Path.cwd(), sessions, like, **values))
-        self.making = True
-        worked = await self.do('Saving', go)
-        self.making = False
-        if worked:
-            self.show(made[0])
+    @property
+    def chosen(self) -> list[look.Session]:
+        """The recordings for a new session that are picked, in the order of their time."""
+        found = [session for _, sessions in self.fresh or [] for session in sessions if session.path in self.picked and not session.missing]
+        return sorted(found, key=lambda session: (configs.time_of(session.path), session.path))
+
+    def pick(self, sessions: list[look.Session]) -> None:
+        """Take these recordings, or leave them out if all of them are taken already."""
+        paths = {session.path for session in sessions if not session.missing}
+        self.picked = self.picked - paths if paths <= self.picked else self.picked | paths
+        self.paint()
+
+    def call(self, name: str) -> None:
+        self.called = name.lower().replace(' ', '_')        # as in load_config
+        why = configs.wrong_name(self.called) if self.called else ''
+        self.unfit = {key: value for key, value in self.unfit.items() if key != 'run_name'} | ({'run_name': why} if why else {})
+        self.paint()
+
+    def place_for(self, name: str) -> str:
+        """Where a new session writes to: the folder that you have typed, or that of the latest session."""
+        return self.places.get(name, self.usual.get(name, ''))
+
+    async def set_place(self, name: str, folder: str) -> None:
+        """A wrong folder stays in its field, so you can correct it, and the reason stands below it."""
+        self.places[name] = folder       # at once, the next click may need it. create() looks again whether it is there
+        self.unfit.pop(name, None)
+        self.paint()
+        why = await aside(RESULTS, configs.wrong_folder, folder) if folder else ''
+        if why and self.places.get(name) == folder:
+            self.unfit[name] = why
+        self.paint()
 
     async def set_raw(self, folder: str) -> None:
-        """Where the recordings are. Also a wrong folder stays in its field, so you can correct it, and others() says so."""
+        """Where the recordings are. Also a wrong folder stays in its field, and others() says why it is wrong."""
         self.raw, self.fresh, self.message, self.turn = folder, None, '', self.turn + 1
+        self.picked = set()
         self.soon(self.tick())
         if not await aside(RESULTS, configs.wrong_folder, folder):
             remember(raw=folder)
 
-    async def set_first(self, name: str, folder: str) -> None:
-        self.first[name] = folder       # at once, the next click may need it. make() looks again whether it is there
-        why = await aside(RESULTS, configs.wrong_folder, folder) if folder else ''
-        self.say(why, wrong=bool(why))
+    async def browse(self, title: str, start: str, then) -> None:
+        """Choose a folder in a window of the system. then: gets the folder."""
+        if self.picking:
+            return self.say("The window to choose a folder is open already, maybe behind this one")
+        self.picking = True
+        try:
+            folder = await aside(RESULTS, pick_folder, title, start)
+        except (OSError, RuntimeError) as exc:
+            return self.say(in_words(exc), wrong=True)
+        finally:
+            self.picking = False
+        if folder:
+            await then(folder)
 
-    async def set_folder(self, folder: str) -> None:
-        """Where the configs are."""
-        if why := await aside(RESULTS, configs.wrong_folder, folder):
-            return self.say(why, wrong=True)
+    async def create(self, _=None) -> None:
+        """Make a session of the recordings that are picked. All other settings are those of the latest one."""
+        if self.making or not self.chosen:
+            return
+        made, sessions = [], [session.path for session in self.chosen]
+        typed = {name: folder or None for name, folder in self.places.items()}
 
         def go():
-            os.chdir(folder)
-            remember(folder=str(Path.cwd()))
-        if await self.do('Opening', go):
-            self.show(next(iter(configs.find(Path.cwd())), None))
+            for folder in filter(None, typed.values()):
+                if why := configs.wrong_folder(folder):
+                    raise ValueError(why)
+            made.append(configs.make(Path.cwd(), sessions, pattern(), self.called, **typed))
+        self.making = True
+        worked = await self.do('Creating', go)
+        self.making = False
+        if worked and self.path is None:        # or else you have opened another one meanwhile
+            self.show(made[0])
+
+    async def forget(self, path: Path) -> None:
+        """Take a session off the list. Its results stay, and so does what was set up, in a folder next to the others."""
+        def go():
+            if look.in_line(configs.value_of(path, 'local_output'), runner.line()).get('state') in ('waiting', 'running'):
+                raise ValueError("This session is in the line. Stop it first")
+            away = path.parent / 'removed'
+            away.mkdir(exist_ok=True)
+            path.replace(away / f'{path.stem} {time.strftime("%Y-%m-%d %H-%M-%S")}.yaml')
+        if await self.do('Removing', go) and self.path == path:
+            self.show(next(iter(await aside(RESULTS, configs.find, Path.cwd())), None))
 
     # ── The run ──────────────────────────────────────────────
 
@@ -693,18 +800,18 @@ def build() -> None:
 
 def main():
     parser = argparse.ArgumentParser(prog='gui', description="The page of the pipeline, in the browser of this computer.")
-    parser.add_argument('folder', nargs='?', help="the folder with the config files. Without it: this one, or the last one you used")
+    parser.add_argument('folder', nargs='?', help="show the config files in this folder. Without it: the sessions that were set up on the page")
     parser.add_argument('--no-browser', action='store_true', help="do not open the browser")
     args = parser.parse_args()
     setup_logger(debug=False)
     logger.remove()
     logger.add(sys.stderr, level='WARNING', enqueue=True)       # in Windows, a click into this window stops everyone who prints
 
+    home().mkdir(parents=True, exist_ok=True)
     try:
-        os.chdir(args.folder or ('.' if configs.find(Path.cwd()) else memory().get('folder', '.')))
+        os.chdir(args.folder or home())
     except OSError:
-        parser.error(f"There is no folder {args.folder or memory().get('folder')}")
-    remember(folder=str(Path.cwd()))
+        parser.error(f"There is no folder {args.folder}")
     while not (starting := runner.lock(notes().with_name('starting.lock'))):    # two at once would take the same port
         time.sleep(.1)
     port, running = find_port()
@@ -737,4 +844,5 @@ def main():
                timeout_graceful_shutdown=1)
     except KeyboardInterrupt:
         pass
+    logger.remove()     # its queue has semaphores, and macOS warns about them if they are still there
     os._exit(0)     # at once, or it would wait for a thread that waits for the server
