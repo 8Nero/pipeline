@@ -78,6 +78,7 @@ button.news:hover{background:var(--tile)}
 .ses>button{display:grid;grid-template-columns:minmax(0,1fr) auto auto;overflow-wrap:anywhere;align-items:center;gap:14px;width:100%;min-height:44px;padding:4px 8px 4px 12px;border-radius:5px;text-align:left;font-weight:600}
 .ses:not(.cur)>button:hover{background:light-dark(var(--tile),#262626)}
 .ses.cur{background:var(--key)}
+.ses.cur .btn{background:var(--card)}
 .ses .fields{display:grid;gap:8px;padding:2px 12px 12px}
 .ses label{display:grid;gap:4px;font-size:12.5px}
 .mini{display:block;background:var(--card);padding:5px;border-radius:3px;box-sizing:content-box}
@@ -184,19 +185,43 @@ main:not(.halved)>.rows{--r:clamp(58px,round(down,(100svh - 260px)/var(--n),1px)
 .band:has([data-step=align]:hover) .cell:is([data-step=sync],[data-step=sort]):not(.bad,.pick),
 .band:has([data-step=copy]:hover) .cell[data-step]:not(.bad,.pick){background:var(--tile)}
 
-/* a new session, or nothing yet */
+/* nothing yet */
 .start{grid-column:1/-1;justify-self:center;width:min(620px,100%);min-height:min(440px,58svh);display:grid;align-content:center;gap:8px;padding:16px 4px}
-.start h2{font-size:16px;font-weight:700;line-height:1.2;margin-top:14px}
-.day{display:grid;grid-template-columns:4.4em minmax(0,1fr) auto;gap:4px 10px;align-items:baseline;width:100%;padding:11px 12px;border-top:1px solid var(--hair);text-align:left}
-.day:hover{background:var(--tile)}
-.day i{font-style:normal}
-.day span{display:flex;flex-wrap:wrap;gap:2px 18px;font-weight:500}
+
+/* a new session: the board as it will be. Nothing on it can be clicked yet */
+.ahead .pipes{pointer-events:none}
+.ahead .st{cursor:default}
+.ahead .rh,.ahead .sh{align-content:center}
+.ahead .rh:hover,.ahead .nm:hover{background:none}
+.ahead .nm{margin-left:0;padding-left:0}
+.ahead .has{background:color-mix(in srgb,var(--p) 16%,var(--tile))}.ahead .adc .has{background:var(--plot)}
+.waits{flex:1}
+.waits .st svg{left:-6%;width:112%}
+.waits .one svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(-4.6%) scaleX(1.03)}
+.waits .two svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(3.8%) scaleX(.97)}
+@keyframes into-line{from{transform:var(--off)}}
+
+/* the recordings to pick from, by day */
+.days{max-height:max(240px,100svh - 420px);overflow:auto;margin:0 -16px -10px;padding:0 16px 10px}
+.date{display:grid;grid-template-columns:6em minmax(0,1fr);gap:10px;padding:6px 0;border-top:1px solid var(--hair)}
+.all{display:flex;align-items:baseline;align-self:start;gap:8px;line-height:30px;border-radius:5px;text-align:left;font-weight:500;white-space:nowrap}
+button.all small{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+button.all:hover:not(:disabled) small{color:var(--ink)}
+.takes{display:flex;flex-wrap:wrap;gap:4px}
+.take{display:flex;align-items:center;gap:8px;min-height:30px;padding:4px 10px 4px 7px;border-radius:5px;font-weight:500;line-height:1.2;text-align:left;overflow-wrap:anywhere}
+.take small{margin-left:7px;white-space:nowrap}
+.take:hover:not(:disabled,[aria-checked=true]){background:var(--tile)}
+.take:disabled{opacity:.55}
+.take[aria-checked=true]{background:var(--key)}
+.box{flex:none;width:16px;height:16px;border-radius:4px;border:1.5px solid var(--soft);display:grid;place-items:center}
+.box svg{width:12px;fill:none;stroke:var(--card);stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}
+.take[aria-checked=true] .box{background:var(--ink);border-color:var(--ink)}.take[aria-checked=true] .box svg{visibility:visible}
 
 /* ---------- the panels ---------- */
 .mod{position:relative;padding:4px 16px 10px;display:flex;flex-direction:column;gap:8px}
 aside .mod{flex:none}
 aside .mod+.mod{border-top:1px solid var(--line)}
-.mod.moment{grid-column:1;grid-row:3}
+.mod.moment,.mod.from{grid-column:1;grid-row:3}
 .mod header{display:flex;align-items:center;gap:4px 10px;min-height:36px;flex-wrap:wrap}
 .mod header:has(.x){padding-right:26px}
 .mod h2{font-size:14px;line-height:1.2;font-weight:700;margin-right:auto;overflow-wrap:anywhere}
@@ -214,6 +239,7 @@ input:hover:not(:disabled){border-color:var(--ink)}
 input:disabled{opacity:.6}
 ::placeholder{color:var(--soft);opacity:1}
 .f{display:grid;grid-template-columns:6em minmax(0,1fr);align-items:center;gap:10px}
+.pickable{display:flex;gap:6px}.pickable .btn{min-height:30px}
 .mod.session .face{gap:4px}.mod.session .note{margin-top:10px}
 .seg{display:flex;background:var(--tile);border-radius:6px;padding:2px;gap:2px}
 .mod header .seg{flex:0 1 auto;max-width:100%;flex-wrap:wrap}
@@ -313,6 +339,8 @@ aside .mod.step:last-child:has(.log){flex:1}
 .toast{position:fixed;z-index:50;background:var(--ink);color:var(--card);border-radius:5px;left:50%;bottom:24px;transform:translateX(-50%);padding:9px 14px;max-width:calc(100vw - 32px);overflow-wrap:anywhere}
 
 /* ---------- narrower windows ---------- */
+/* in the column on the right a path needs all the room */
+@media(min-width:1241px){aside .f:has(.pickable),.to .f{grid-template-columns:minmax(0,1fr);gap:4px}}
 /* first the panel and the gaps give way, not the plots */
 @media(max-width:1400px){
   main.run{grid-template-columns:minmax(0,1fr) 324px}
@@ -326,12 +354,13 @@ aside .mod.step:last-child:has(.log){flex:1}
   main.run{display:block}
   main:not(.halved)>.rows{--r:58px}
   aside{border-left:0}
-  .mod.moment{border-bottom:1px solid var(--line)}
+  .mod.moment,.mod.from{border-bottom:1px solid var(--line)}
   .board{grid-template-columns:112px minmax(0,1fr) 34px}
   .line{right:42px}
   .pipes{grid-column:1/-1;margin-top:14px;grid-template-columns:112px repeat(5,minmax(max-content,1fr))}
   .pipes .band{height:44px;border-top:1px solid var(--hair)}
   .who{display:block;align-self:center;padding-left:32px;font-weight:500;overflow:hidden;text-overflow:ellipsis}
+  .ahead .who{padding-left:0}
   .lanes{min-height:240px}
   probe-map{flex-basis:640px}
 }
@@ -341,4 +370,4 @@ aside .mod.step:last-child:has(.log){flex:1}
   .cell{padding:0 4px;gap:4px}
   .sh,.pipes:has(.run,.wait) .sh{min-width:0;padding:0 4px 0 24px}
 }
-@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(prefers-reduced-motion:reduce){*,::before,::after{transition:none!important;animation:none!important}}

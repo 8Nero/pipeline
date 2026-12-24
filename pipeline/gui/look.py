@@ -22,6 +22,9 @@ SILENT = 10         # s. Pulses that end so long before those of the ADC were cu
 QUIET = 60          # s. Pulses can be switched off a little before the end of a recording, but not so long
 
 
+class Away(FileNotFoundError):
+    """Nothing is broken, but a recording that is needed cannot be reached or was left out."""
+
 @dataclass
 class Session:
     """One recording session of Open Ephys."""
@@ -29,6 +32,7 @@ class Session:
     name: str                       # a short one for the page
     missing: str = ''               # why it cannot be read
     inputs: int = 0                 # of the ADC
+    probes: list = field(default_factory=list)      # and the ADC, all that are in it
     seconds: float | None = None    # how long, by the clock of the ADC
     start: float = 0                # where it begins when all are joined
     hours: str = ''                 # 10:02 to 10:19
@@ -110,6 +114,7 @@ def read_sessions(paths: list[str]) -> tuple[list[Session], list[str]]:
             why = lacks(path, exc) if isinstance(exc, OSError) else str(exc) if isinstance(exc, ValueError) else 'It cannot be read'
             session.missing = why if os.path.isdir(path) else GONE
         else:
+            session.probes = [*streams]
             probes += [name for name in streams if name not in probes]
             session.hours = hours(path, session.seconds)
             start += session.seconds or 0
@@ -316,7 +321,7 @@ def finish(job: Job, step: str, probe: str, run: Run) -> Job:
             job.shows = short(spikes(run.config, probe), ('', 'k', 'M', 'G'), 1000)
     except Exception as exc:        # one broken file must not hide everything else
         job.shows, job.note = 'unreadable', f'the results cannot be read ({type(exc).__name__}: {exc})'
-        job.wrong = job.state == 'done'
+        job.wrong = not isinstance(exc, Away)
     return job
 
 def micro(value: float) -> str:
@@ -453,7 +458,7 @@ def by_session(run: Run, probe: str, job: Job | None = None) -> tuple[list[str],
         return names, np.column_stack([np.repeat(np.arange(len(counts)), counts), times]), True
     paths = {place: session.path for session, place in zip(run.sessions, place_of(run, names)) if not session.missing}
     if not names or len({*range(len(names))} & paths.keys()) < len(names):
-        raise FileNotFoundError("a recording is missing")
+        raise Away("a recording is missing")
     return names, plots.raw_periods([paths[place] for place in range(len(names))]), False
 
 @asked

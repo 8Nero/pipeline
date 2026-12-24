@@ -52,9 +52,10 @@ uv tool upgrade pipeline
 ### In the Browser
 
 ```bash
-gui /path/to/configs    # the folder with your config files
-gui                     # this folder, or the last one you used
+gui
 ```
+
+Set everything up on the page, no config file needed: choose the folder with your recordings, pick those that belong together, and choose a folder for the results. If you would rather write a config file, use the [terminal](#in-the-terminal).
 
 The page shows a run on one board: the recordings from left to right, a row for each probe and a column for each step. Click anything to open it. A step and a probe open on the right, a moment of a recording opens below the board.
 
@@ -69,11 +70,13 @@ The page shows a run on one board: the recordings from left to right, a row for 
 
 - **A step** has its result and its log. Join, sort and copy also have settings.
 - **A probe** shows its contacts as `viz` does: strong where the sort has found a good unit, lighter where there are only other units, and pale where there are none. Point at a contact to see its name, its height and its units.
-- **A new session:** the page lists the recordings that are in no config yet. Pick them, and it writes the config.
-- **Changes** go into the config file at once, and you can undo them. Your comments in the file stay.
+- **A new session** starts with the recordings that are in no session yet. It gets the folders and settings of the latest one, and you can change them before you start.
+- **Changes** are saved at once, and you can undo them.
+- **Remove from the list** only takes a session off the page. Its results stay in their folder.
 - **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.
-- **A sort is only replaced after you say so**, here and on the server. The server keeps the old one in `old_sorts`. With *Keep both*, the new run gets a name and a config of its own, such as `monday_run2`. The page does not look at `overwrite` in the config.
+- **A sort is only replaced after you say so**, here and on the server. The server keeps the old one in `old_sorts`. With *Keep both*, the new run becomes a session of its own, such as `monday_run2`.
 - Only the computer itself can open the page. For a workstation, use remote desktop.
+- **Runs of your own config files:** `gui /path/to/configs` shows them on the same page. Changes go into the files, and your comments stay. The page does not look at `overwrite`.
 
 ### In the Terminal
 

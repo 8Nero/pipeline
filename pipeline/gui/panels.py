@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ..utils import ADC, format_size, probe_label
 from .board import CLOSE, LEFT, RIGHT, about, clock_time, colour, duration, icon, paths, plain
-from .draw import tag, text_field
+from .draw import folder_field, tag
 
 ZOOMS = [(4, '4 s'), (.4, '0.4 s'), (3e-4, '0.3 ms')]
 FILES = {'sync': 'sync_map.npy', 'join': 'concat', 'sort': 'kilosort', 'align': 'adc_spike_times.npy', 'copy': ''}
@@ -71,7 +71,7 @@ def session_panel(page):
     says = f'{len(sessions)} recording{"s" if len(sessions) != 1 else ""}' + (f', {duration(seconds / 60)}' if seconds else '')
     folders = [('Results', config['local_output']), ('Copies', config.get('remote_output'))]
     return panel(page, 'session', page.run.name, [tag('small', says)],
-                 [tag('div.face', setting('Config', place(page, page.run.path)),
+                 [tag('div.face', None if page.own else setting('Config', place(page, page.run.path)),
                       *[setting(words, place(page, folder, str(folder)) if folder else tag('small', 'nowhere')) for words, folder in folders],
                       note('Click a step, a probe or a recording to see more of it.') if sessions else None)], [])
 
@@ -219,8 +219,8 @@ def join_settings(page) -> list:
     config, locked = page.run.config, page.run.locked
     rates = sorted({None, 1000, 1250, 2500, config.get('target_fs')}, key=lambda rate: rate or 0)
     return [disk(page, 'local'),
-            setting('Folder', text_field(page.folder_of('local_output'), lambda text: page.set('local_output', text), disabled=locked,
-                                         aria_label='Folder for the results')),
+            setting('Folder', folder_field(page, 'Folder for the results', page.folder_of('local_output'),
+                                           lambda text: page.set('local_output', text), disabled=locked)),
             setting('Decimate', choice('Decimate', [(rate, f'{rate:g}' if rate else 'Off') for rate in rates], config.get('target_fs'),
                                        lambda rate: page.set('target_fs', rate), locked)),
             note('Decimate also writes eeg.dat, with so many samples per second.')]
@@ -234,8 +234,8 @@ def sort_settings(page) -> list:
 def copy_settings(page) -> list:
     config, locked = page.run.config, page.run.locked
     on = config.get('remote_output') is not None
-    to = setting('To', text_field(page.folder_of('remote_output'), lambda text: page.set('remote_output', text or None), disabled=locked,
-                                  placeholder='nowhere', aria_label='Folder for the copy'))
+    to = setting('To', folder_field(page, 'Folder for the copy', page.folder_of('remote_output'),
+                                    lambda text: page.set('remote_output', text or None), disabled=locked, placeholder='nowhere'))
     if not on:
         return [to, note('Give a folder on the server, and every probe is copied when it is done.')]
     return [disk(page, 'remote'), to,

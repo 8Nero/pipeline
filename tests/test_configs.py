@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from pipeline.gui import configs
-from pipeline.gui.configs import change, check, find, make, read, short_names, new_name, write, wrong_folder, wrong_name
+from pipeline.gui.configs import change, check, find, free_name, make, read, short_names, new_name, write, wrong_folder, wrong_name
 
 TEMPLATE = Path(__file__).parent.parent / 'config_template.yaml'
 GOOD = """# Mouse 12, Мышь
@@ -196,3 +196,19 @@ def test_a_new_session_has_the_settings_of_the_last_one(tmp_path):
     with pytest.raises(ValueError, match='cannot have {'):
         make(tmp_path, [MORNING], local_output=str(tmp_path / 'a{b}'))
     assert {*tmp_path.iterdir()} == before
+
+
+def test_no_two_sessions_with_the_same_folder(tmp_path):
+    for name in ('a', 'b'):
+        make(tmp_path, [NOON], name=name, local_output=str(tmp_path / name))
+    path, text = tmp_path / 'b.yaml', read(tmp_path / 'b.yaml')
+    as_a, elsewhere = change(text, run_name='A', local_output=str(tmp_path / 'a')), change(text, run_name='c')
+    assert 'Another session is called a' in configs.shared(path, text, as_a, [], False)
+    assert configs.shared(path, text, elsewhere, [], True) == '' == configs.shared(path, text, change(text, target_fs=5.0), [], False)
+    assert 'Another session' in configs.shared(path, text, elsewhere, [str((tmp_path / 'b' / 'c').resolve())], True)     # in the line, from anywhere
+    (tmp_path / 'b' / 'c' / 'logs').mkdir(parents=True)
+    assert 'There are results called c' in configs.shared(path, text, elsewhere, [], True)
+    assert configs.shared(path, text, elsewhere, [], False) == ''       # you have moved them there, or this is an undo
+
+    write(path, change(text, run_name='d'), text)       # nothing has the name of its file
+    assert free_name('d', tmp_path) == 'd_run2'

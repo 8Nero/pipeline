@@ -183,6 +183,10 @@ def test_what_is_wrong_is_on_the_board(finished, sessions):
     async def steps(window):
         await window.see('Continue')
         assert window.cell('ProbeA', 'sort') == 'unreadable' and window.cell('ProbeB', 'sort') == 'deleted'
+        assert window.find('ProbeA, sort:', 'button.cell.bad')
+        await window.click('1 problem')
+        await window.see('The results cannot be read', 'p.wrong')
+        await window.click('Close', 'button', title='Close')
         write_config(finished, [sessions[0], '/not/here'])
         await window.see('not found', 'button.rh')
         (finished / 'config.yaml').write_text('run_name: "a', encoding='utf-8')
@@ -272,11 +276,17 @@ def test_the_first_session(tmp_path, sessions):
     results.mkdir()
 
     async def steps(window):
-        await window.type('Recordings', str(Path(sessions[0]).parent))
-        await window.see('Give a folder for the results first')
-        await window.type('Results', str(results))
-        await window.click('recording_1', 'button.day')
-        await window.see('Start')
+        await window.see('Choose the folder with your recordings')
+        await window.type('Recordings folder', str(Path(sessions[0]).parent))
+        await window.see('Choose your recordings')
+        await window.click('recording_1', 'button.take')
+        await window.see('Choose a folder for the results')
+        assert [window.words(one) for one in window.find('', 'div.rh')] == ['recording_1 8 s']      # the board as it will be
+        assert [window.words(one) for one in window.find('', 'b.nm')] == ['ProbeA', 'ProbeB', 'ADC']
+        assert (await window.see('Create session', 'button')).props['disabled']
+        await window.type('Results folder', str(results))
+        await window.click('Create session')
+        await window.see('Start', 'button.first-choice')
         config, = folder.iterdir()
         assert load_config(config)['session_paths'] == [sessions[1]] and load_config(config)['local_output'].parent == results.resolve()
         await window.click('recording_1', aria_expanded='false')       # its name opens the list
@@ -285,9 +295,48 @@ def test_the_first_session(tmp_path, sessions):
         await window.type('Name', 'Mouse 12')
         await window.until(lambda: load_config(config)['run_name'] == 'mouse_12')
         await window.click('+ New session')
-        await window.click('recording_0', 'button.day')     # now without a word about folders
+        await window.click('recording_0', 'button.take')
+        await window.click('Create session')        # now without a word about folders
         await window.until(lambda: len([*folder.iterdir()]) == 2)
     on_page(folder, steps)
+
+
+def test_nobody_has_to_see_a_config(tmp_path, sessions, monkeypatch):
+    """The sessions that the page keeps itself: pick recordings and folders, name it, start it, and take it off the list."""
+    results, chosen = tmp_path / 'results', []
+    results.mkdir()
+    page.home().mkdir(parents=True)
+    monkeypatch.setattr(page, 'pick_folder', lambda title, start: chosen.append(title) or str(results if 'Results' in title else Path(sessions[0]).parent))
+
+    async def steps(window):
+        await window.click('Browse: Recordings folder')
+        await window.click('recording_1', 'button.take')
+        await window.click('recording_0', 'button.take')
+        await window.until(lambda: len(window.find('', 'div.rh')) == 2)
+        await window.click('recording_1', 'button.take')        # and out again
+        await window.until(lambda: [window.words(one) for one in window.find('', 'div.rh')] == ['recording_0 8 s'])
+        await window.click('Browse: Results folder')
+        await window.type('Name', 'a/b')
+        await window.see('A name cannot have / in it', 'p.wrong')
+        assert window.find('Create session', 'button')[0].props['disabled']
+        await window.type('Name', 'Mouse 12')
+        await window.click('Create session')
+        await window.see('Start', 'button.first-choice')
+        config = page.home() / 'mouse_12.yaml'
+        assert load_config(config)['session_paths'] == sessions[:1] and load_config(config)['local_output'].parent == results.resolve()
+
+        await window.click('mouse_12', aria_expanded='false')
+        await window.see('Remove from the list')
+        assert not window.find('.yaml') and not window.find('onfig')
+        await window.click('Start', 'button.first-choice')
+        await window.see('All done')
+        await window.click('Remove from the list')
+        await window.click('Remove', 'button.little')
+        await window.see('New session', 'h1')
+        assert not config.exists() and len([*(page.home() / 'removed').iterdir()]) == 1 and (results / 'mouse_12' / 'ProbeA').is_dir()
+        await window.see('recording_0', 'button.take')      # it can be used again
+    on_page(page.home(), steps)
+    assert chosen == ['Recordings folder', 'Results folder']
 
 
 def test_a_new_session_beside_a_broken_config(tmp_path, sessions, monkeypatch):
@@ -303,15 +352,16 @@ def test_a_new_session_beside_a_broken_config(tmp_path, sessions, monkeypatch):
         await window.click('broken', aria_expanded='false')
         await window.click('+ New session')
         monkeypatch.setattr(page.configs, 'wrong_folder', lambda path: 'away' in path and answer.wait(60) and 'no answer' or real(path))
-        await window.type('Recordings', str(tmp_path / 'away'))
+        await window.type('Recordings folder', str(tmp_path / 'away'))
         await asyncio.sleep(.2)
-        await window.type('Recordings', str(tmp_path / 'nowhere'))
-        await window.see('There is no folder', 'h2')
+        await window.type('Recordings folder', str(tmp_path / 'nowhere'))
+        await window.see('There is no folder', 'p.wrong')
         answer.set()
-        assert window.find('Recordings', 'label')[0].default_slot.children[1].props['^value'] == str(tmp_path / 'nowhere')
-        await window.type('Recordings', str(raw))
-        await window.click('recording_1', 'button.day')
-        await window.see('Start')
+        assert window.find('Recordings folder', 'input')[0].props['^value'] == str(tmp_path / 'nowhere')
+        await window.type('Recordings folder', str(raw))
+        await window.click('recording_1', 'button.take')
+        await window.click('Create session')
+        await window.see('Start', 'button.first-choice')
         new, = {*folder.iterdir()} - {folder / 'good.yaml', folder / 'broken.yaml'}
         assert load_config(new)['local_output'].parent == folder / 'local'
 
@@ -320,10 +370,51 @@ def test_a_new_session_beside_a_broken_config(tmp_path, sessions, monkeypatch):
             file.unlink()
         await window.click('recording_1', aria_expanded='false')
         await window.click('+ New session')
-        await window.type('Results', str(tmp_path / 'nowhere'))
-        await window.click('recording_0', 'button.day')
-        await window.see('There is no folder', 'p.toast')
+        await window.type('Results folder', str(tmp_path / 'nowhere'))
+        await window.click('recording_0', 'button.take')
+        await window.see('There is no folder', 'p.wrong')
+        await window.see('Correct the folder for the results')
+        assert window.find('Create session', 'button')[0].props['disabled']
+        assert window.find('Results folder', 'input')[0].props['^value'] == str(tmp_path / 'nowhere')
         assert [file.name for file in folder.glob('*.yaml')] == ['broken.yaml']
+    on_page(folder, steps)
+
+
+def test_two_sessions_never_share_their_results(tmp_path, sessions):
+    """A run is known by its folder. With the same one, a session would show the other run, stop it and replace its files."""
+    folder = tmp_path / 'new'
+    for i, name in enumerate(('one', 'two')):
+        write_config(folder, sessions, run_name=name).rename(folder / f'{name}.yaml')
+        os.utime(folder / f'{name}.yaml', (i + 1, i + 1))
+    (folder / 'local' / 'old' / 'ProbeA').mkdir(parents=True)       # results of a session that is not on the list any more
+    before = (folder / 'two.yaml').read_bytes()
+
+    async def steps(window):
+        await window.click('two', aria_expanded='false')
+        for name, why in (('One', 'Another session is called one'), ('old', 'There are results called old')):
+            await window.type('Name', name)
+            await window.see(why, 'p.toast')
+        assert (folder / 'two.yaml').read_bytes() == before
+        await window.type('Name', 'three')
+        await window.until(lambda: load_config(folder / 'two.yaml')['run_name'] == 'three')
+    on_page(folder, steps)
+
+
+def test_not_enough_space_is_said_before_the_start(tmp_path, sessions, monkeypatch):
+    folder, room = tmp_path / 'new', [10**15]
+    write_config(folder, sessions, remote_output=None)
+    monkeypatch.setattr(page.look.plots, 'free', lambda place: room[0])
+    monkeypatch.setattr(page, 'FULL', 1)
+
+    async def steps(window):
+        await window.see('Start', 'button.first-choice')
+        await asyncio.sleep(1)
+        assert not window.find('Not enough space')
+        room[0] = 1000
+        await window.click('Not enough space for the results', 'button.need')
+        await window.see('Not enough space', 'b.wrong')
+        room[0] = 10**15
+        await window.until(lambda: not window.find('Not enough space'))
     on_page(folder, steps)
 
 
@@ -844,7 +935,8 @@ def test_a_new_session_on_a_slow_server(finished, sessions, monkeypatch):
         await window.click('ProbeB', 'button.sw', seconds=60)
         await window.click('test_run2', aria_expanded='false')
         await window.click('+ New session')
-        await window.click('recording_1', 'button.day', seconds=60)
+        await window.click('recording_1', 'button.take', seconds=60)
+        await window.click('Create session', seconds=60)
         await window.until(lambda: len([*finished.glob('*.yaml')]) == 3)
     on_page(finished, steps)
 
