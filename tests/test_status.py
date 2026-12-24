@@ -431,6 +431,22 @@ def test_a_copy_that_was_broken_off(finished, sessions, mode):
     assert (states(config) == ALL_DONE) is (mode == 'newer')
 
 
+def test_skip_all_does_not_fill_the_gaps_of_another_sort(finished, sessions):
+    """Otherwise the status file of the new sort is there with the spikes of the old one, and its labels stay for ever."""
+    there = finished / 'remote' / 'test' / 'ProbeA'
+    for gone in ('kilosort/spike_positions.npy', 'status/sort.json', 'adc_spike_times.npy'):
+        (there / gone).unlink(missing_ok=True)
+    labels = there / 'kilosort' / 'cluster_group.tsv'
+    labels.write_text('cluster_id\tgroup\n77\tgood\n')
+    os.utime(labels, (4e9, 4e9))
+    before = results(there / 'kilosort')
+    assert pipe(write_config(finished, sessions, copy_mode='skip-all', overwrite=True), '--probes', 'ProbeA') == 0
+    assert results(there / 'kilosort') == before and not (there / 'status' / 'sort.json').exists()
+    config = write_config(finished, sessions)
+    assert pipe(config) == 0 and states(config) == ALL_DONE and '77' not in labels.read_text()
+    assert ['77' in file.read_text() for file in there.glob('old_sorts/*/kilosort/cluster_group.tsv')] == [True]
+
+
 def test_a_server_that_does_not_keep_times(finished):
     """It is still the same sort, so your labels there stay. Also without status files."""
     there, config = finished / 'remote' / 'test' / 'ProbeA', finished / 'config.yaml'

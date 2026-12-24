@@ -170,16 +170,23 @@ def align(name: str, config: dict) -> None:
                     output_file=output_file,
                     sync_map=sync_map)
 
-def set_aside(name: str, config: dict) -> None:
-    """Move a sort on the server to old_sorts, with its ADC times and its status, if the one from here takes its place, or if it
-    does not fit the recordings any more."""
+def in_the_way(name: str, config: dict, place: Path) -> list[Path]:
+    """What the sort from here and another one on the server both have: the results, the ADC times and the status. Also if there is
+    none here, but the one there does not fit the recordings any more. place: whose files, those of this computer or of the server."""
     local_dir, remote_dir, there = config['local_output'] / name, config['remote_output'] / name, on_server(config)
-    old = []
+    files = []
     for results_dir, adc_times in sort_results(name, config).items():
-        folder = remote_dir / results_dir.relative_to(local_dir)
-        if folder.is_dir() and (not same_sort(results_dir, folder, name, config) if (results_dir / 'spike_times.npy').exists()
-                                else is_sorted(folder) and other_recordings('sort', name, there)):
-            old += [file for file in folder.iterdir() if not file.name.startswith('shank_')] + [remote_dir / adc_times.name]
+        folder = results_dir.relative_to(local_dir)
+        if (remote_dir / folder).is_dir() and (
+                not same_sort(results_dir, remote_dir / folder, name, config) if (results_dir / 'spike_times.npy').exists()
+                else is_sorted(remote_dir / folder) and other_recordings('sort', name, there)):
+            files += [file for file in (place / folder).glob('*') if not file.name.startswith('shank_')] + [place / adc_times.name]
+    return files + [place / 'status' / status_file(step, name, config).name for step in ('align', 'sort')] if files else []
+
+def set_aside(name: str, config: dict) -> None:
+    """Move a sort on the server to old_sorts, if the one from here takes its place."""
+    remote_dir, there = config['remote_output'] / name, on_server(config)
+    old = [file for file in in_the_way(name, config, remote_dir) if file.exists()]
     if not old:
         return
     began = read(status_file('sort', name, there)).get('started') or str(datetime.fromtimestamp(old[0].stat().st_mtime))
@@ -189,12 +196,11 @@ def set_aside(name: str, config: dict) -> None:
 
     moved = []
     try:
-        for file in old + [status_file(step, name, there) for step in ('align', 'sort')]:
-            if file.exists():
-                target = place / file.relative_to(remote_dir)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                patiently(lambda: file.replace(target))
-                moved.append((file, target))
+        for file in old:
+            target = place / file.relative_to(remote_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            patiently(lambda: file.replace(target))
+            moved.append((file, target))
     except OSError:         # phy has one of them open
         for file, target in reversed(moved):
             target.replace(file)
@@ -211,9 +217,12 @@ def copy(name: str, config: dict) -> None:
     if not local_dir.is_dir():
         raise FileNotFoundError(f"Nothing to copy, there is no {local_dir}")
 
-    if has_step(name, 'sort') and config['copy_mode'] in ('newer', 'all'):
-        for per_shank in (False, True):     # both go along
-            set_aside(name, {**config, 'per_shank': per_shank})
+    skip = left_out(name, config)
+    for kind in [{**config, 'per_shank': per_shank} for per_shank in (False, True)] if has_step(name, 'sort') else []:     # both go along
+        if config['copy_mode'] in ('newer', 'all'):
+            set_aside(name, kind)
+        elif config['copy_mode'] == 'skip-all':     # not even those files that the other sort does not have
+            skip += [file.relative_to(local_dir).as_posix() for file in in_the_way(name, kind, local_dir)]
 
     # Files there that are newer only stay if they are about the same recordings
     here, there = (read(status_file('join', name, place)).get('recordings') for place in (config, on_server(config)))
@@ -224,6 +233,6 @@ def copy(name: str, config: dict) -> None:
         local_path=local_dir,
         remote_path=config['remote_output'] / name,
         overwrite_mode=config['copy_mode'],
-        skip=left_out(name, config),
+        skip=skip,
         anew=anew,
         )
