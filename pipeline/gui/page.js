@@ -1,4 +1,6 @@
-// The only script of the page.
+// The script of the page. The drawing of a probe has a file of its own.
+import './probe.js'
+
 document.addEventListener('keydown', e => e.key === 'Escape' && emitEvent('escape'))
 
 // The second click of a double click would hit what the first one has brought. A few buttons are made for quick clicks

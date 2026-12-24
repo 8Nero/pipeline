@@ -195,10 +195,35 @@ def test_the_probe_is_the_same_from_the_raw_and_the_joined_recording(full, sessi
     joined = plots.read_probe(full / 'local/test/ProbeA/concat')
     raw = read_recording(sessions[0], 'ProbeA').get_probe().to_dict()
     assert plots.probe_map(joined) == plots.probe_map(raw)
-    drawn = plots.probe_map(joined, [{'x': 0, 'y': 0, 'shank': 0, 'good': True}, {'x': 282, 'y': 15, 'shank': 1, 'good': False}])
-    assert drawn['contacts'].count('M') == 8 and drawn['shanks'].count('M') == 4        # two of its four shanks are in use
-    assert drawn['good'].startswith('M13.5 ') and drawn['others'].startswith('M98.5 ')  # the middle of the first and the last contact
-    json.dumps(drawn)
+    drawn = plots.probe_map(joined, [{'x': 3, 'y': 1, 'shank': 0, 'good': True}, {'x': 0, 'y': 0, 'shank': 0, 'good': False},
+                                     {'x': 282, 'y': 16, 'shank': 1, 'good': False}])
+    assert (drawn['shanks'], drawn['columns'], drawn['step'], drawn['row']) == (4, 2, 15, 15)       # two of its four shanks are in use
+    places = [(shank, column, height) for _, shank, column, height, *_ in drawn['contacts']]
+    assert sorted(places) == [(k, column, height) for k in (0, 1) for column in (0, 1) for height in (0, 15)]
+    assert {place: rest[-2:] for place, (*rest,) in zip(places, drawn['contacts']) if rest[-2]} == {(0, 0, 0): [2, 1], (1, 1, 15): [1, 0]}
+    assert drawn['sorted'] and not plots.probe_map(joined)['sorted']
+    assert json.loads(json.dumps(drawn)) == drawn
+
+def geometry(shanks, x, y, tips, **more):
+    outline = [corner for tip in tips for corner in ((tip - 35, 900), (tip - 35, 0), (tip, -175), (tip + 35, 0), (tip + 35, 900))]
+    return {'contact_positions': list(zip(x, y)), 'shank_ids': [str(k) for k in shanks], 'probe_planar_contour': outline, **more}
+
+def test_the_columns_of_a_probe():
+    # A Neuropixels 1.0 has four in zigzag
+    drawn = plots.probe_map(geometry([''] * 8, [43, 11, 59, 27] * 2, [0, 0, 20, 20, 40, 40, 60, 60], [35], contact_ids=[f'e{i}' for i in range(8)]))
+    assert (drawn['shanks'], drawn['columns'], drawn['step'], drawn['row']) == (1, 4, 40, 20)
+    assert [contact[:4] for contact in drawn['contacts'][:4]] == [['e0', 0, 2, 0], ['e1', 0, 0, 0], ['e2', 0, 3, 20], ['e3', 0, 1, 20]]
+    # A shank where only the right column is in use, next to one with both. Not every probe file has names for the contacts
+    drawn = plots.probe_map(geometry([0, 0, 2], [8, 40, 540], [0, 15, 30], [24, 274, 524, 774]))
+    assert (drawn['shanks'], drawn['columns']) == (4, 2)
+    assert [contact[:4] for contact in drawn['contacts']] == [['0', 0, 0, 0], ['1', 0, 1, 15], ['2', 2, 1, 30]]
+    # On a Neuropixels Ultra all contacts are 3 µm apart
+    drawn = plots.probe_map(geometry([0] * 6, [0, 3, 6] * 2, [0, 0, 0, 3, 3, 3], [3]))
+    assert drawn['columns'] == 3 and [contact[2:4] for contact in drawn['contacts']] == [[0, 0], [1, 0], [2, 0], [0, 3], [1, 3], [2, 3]]
+    # One contact, and an outline that does not have a tip for every shank
+    assert plots.probe_map(geometry([0], [0], [0], [16]), [])['contacts'] == [['0', 0, 0, 0, 0, 0]]
+    drawn = plots.probe_map(geometry([0, 1, 1], [0, 250, 282], [0, 0, 0], [16]))
+    assert (drawn['shanks'], drawn['columns']) == (2, 2) and [contact[2] for contact in drawn['contacts']] == [0, 0, 1]
 
 
 # ── A moment in the raw recordings ────────────────────────────

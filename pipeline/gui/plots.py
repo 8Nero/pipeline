@@ -208,38 +208,42 @@ def read_probe(concat_dir: Path) -> dict:
     file = next(concat_dir.glob('probe*.json'))     # probe.json, since SpikeInterface 0.106 probegroup.json
     return json.loads(file.read_text(encoding='utf-8'))['probes'][0]
 
-def probe_map(probe: dict, units: list[dict] = ()) -> dict:
-    """The contacts of a probe and its units, for viewBox="0 0 240 298": four shanks next to each other, 64 apart.
-    The contacts are one line for each, so give their path the stroke-width that comes along."""
+def probe_map(probe: dict, units: list[dict] | None = None) -> dict:
+    """What probe.js needs to draw a probe: where every contact is, and how many units are nearest to it.
+        shanks      how many the probe has, also those without contacts in use
+        columns     of contacts on each shank, all with the same distance: four on a Neuropixels 1.0, which has them in zigzag
+        step        the least distance between two contacts of a column, in µm
+        row         the least distance between two rows
+        sorted      whether there is a sort
+        contacts    [name, shank, column, height in µm, units, good units]"""
     places = np.asarray(probe['contact_positions'], float)
     shanks = np.array([int(k or 0) for k in probe.get('shank_ids', [''] * len(places))])
-    contour = np.asarray(probe['probe_planar_contour'])
-    tips = max(int((contour[:, 1] == contour[:, 1].min()).sum()), shanks.max() + 1)     # also the shanks without contacts in use
+    names = probe.get('contact_ids')
+    contour = np.asarray(probe['probe_planar_contour'], float)
+    tips = np.sort(contour[contour[:, 1] == contour[:, 1].min(), 0])        # one for each shank
+    if len(tips) <= shanks.max():       # the outline does not tell, so every shank begins at its first contact
+        tips = np.array([places[shanks == k, 0].min(initial=np.inf) for k in range(shanks.max() + 1)])
 
-    rows, base = np.unique(places[:, 1]), 274
-    row = np.diff(rows).min() if len(rows) > 1 else 15
-    scale = 270 / (rows[-1] - rows[0] + row)
-    thick = max(1.7, row * scale - 1.1)
-    height = lambda y: base - (y - rows[0] + row / 2) * scale
+    across = places[:, 0] - tips[shanks]
+    across = np.round(across - across.min(), 1)
+    apart = np.diff(np.unique(across))
+    if len(apart):      # closer ones are one column, but on a Neuropixels Ultra all are close
+        apart = apart[apart >= min(5, np.median(apart))]
+    column = (across / (apart.min() if len(apart) else 32) + .5).astype(int)
+    least = lambda heights: np.diff(np.unique(heights)).min(initial=np.inf)
+    step = min(least(places[(shanks == k) & (column == c), 1]) for k, c in {*zip(shanks.tolist(), column.tolist())})
+    row = least(places[:, 1])
 
-    contacts, middle = [], {}
-    for k in np.unique(shanks):
-        columns = np.unique(places[shanks == k, 0])
-        wide = 42 / len(columns)
-        left = k * 64 + 4 + np.searchsorted(columns, places[shanks == k, 0]) * wide
-        contacts += [f'M{x:g} {y:.1f}h{wide - 2:g}' for x, y in zip(left, height(places[shanks == k, 1]))]
-        middle[k] = columns, k * 64 + 3 + (np.arange(len(columns)) + 0.5) * wide
-
-    circle = lambda x, y, r: f'M{x:.1f} {y - r:.1f}a{r} {r} 0 1 1-.01 0z'
-    drawn = {True: [], False: []}
-    for unit in units:
-        across = np.interp(unit['x'], *middle[unit['shank']])
-        drawn[unit['good']].append(circle(across, height(unit['y']), 3.4 if unit['good'] else 2.2))
-    step = next(n for n in (50, 100, 250, 500, 1000, 2500, 5000, 10000) if (rows[-1] - rows[0]) / n <= 4)
-    marks = np.arange(np.ceil(rows[0] / step), rows[-1] // step + 1) * step
-    return {'shanks': ''.join(f'M{k * 64} 4h48v{base}l-24 18l-24-18z' for k in range(tips)), 'contacts': ''.join(contacts),
-            'thick': round(float(thick), 2), 'good': ''.join(drawn[True]), 'others': ''.join(drawn[False]),
-            'marks': [(int(y), round(float(298 - height(y)) / 2.98, 1)) for y in marks.tolist()]}       # µm, % from below
+    count, good = np.zeros(len(places), int), np.zeros(len(places), int)
+    for unit in units or []:
+        away = np.hypot(*(places - (unit['x'], unit['y'])).T)
+        nearest = np.where(shanks == unit['shank'], away, np.inf).argmin()
+        count[nearest] += 1
+        good[nearest] += unit['good']
+    usual = lambda distance: float(distance) if np.isfinite(distance) else 15.0
+    return {'shanks': len(tips), 'columns': int(column.max()) + 1, 'step': usual(step), 'row': usual(row), 'sorted': units is not None,
+            'contacts': [[str(name), *rest] for name, *rest in zip(names if names is not None else range(len(places)), shanks.tolist(),
+                                                                   column.tolist(), places[:, 1].tolist(), count.tolist(), good.tolist())]}
 
 
 # ── A moment in the raw recordings ────────────────────────────

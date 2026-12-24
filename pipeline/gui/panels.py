@@ -1,17 +1,15 @@
-"""The lower part of the page: a panel for a probe, one for a moment of a recording, and one for a step."""
+"""The panels: on the right one for a step and one for a probe, or for the session if neither is open. Below the board one for a
+moment of a recording."""
+import json
 from pathlib import Path
 
 from ..utils import ADC, format_size, probe_label
-from .board import CLOSE, LEFT, RIGHT, about, colour, icon, paths, plain
+from .board import CLOSE, LEFT, RIGHT, about, clock_time, colour, duration, icon, paths, plain
 from .draw import tag, text_field
 
 ZOOMS = [(4, '4 s'), (.4, '0.4 s'), (3e-4, '0.3 ms')]
 FILES = {'sync': 'sync_map.npy', 'join': 'concat', 'sort': 'kilosort', 'align': 'adc_spike_times.npy', 'copy': ''}
 
-
-def tray(page):
-    """The panels that are open, or a hint that there are some."""
-    return tag('section.tray', *([PANELS[kind](page) for kind in opened(page)] or [tag('p.hint', 'Click anything to open it')]))
 
 def opened(page) -> list[str]:
     """Which panels are open. The recording of a moment may be gone by now."""
@@ -19,13 +17,22 @@ def opened(page) -> list[str]:
         return []
     return [kind for kind in PANELS if (page.moment if kind == 'moment' else page.open[kind]) is not None]
 
+def below(page) -> list:
+    return [moment_panel(page)] if 'moment' in opened(page) else []
+
+def beside(page):
+    """The column on the right. It is always there, so the plots keep their width when something opens."""
+    return tag('aside', *([PANELS[kind](page) for kind in opened(page) if kind != 'moment'] or [session_panel(page)]))
+
 
 # ── Small things ──────────────────────────────────────────────
 
-def panel(page, kind: str, title: str, tools: list, body: list, foot: list, style: str = ''):
-    close = tag('button.x', icon(CLOSE), on_click=lambda _: page.close(kind), aria_label='Close', title='Close')
-    return tag(f'section.mod.{kind}', tag('header', tag('h2', title), *tools, close), *body, tag('footer', *foot),
-               key=kind, style=style, aria_label=title)
+def panel(page, kind: str, title: str, tools: list, body: list, foot: list, style: str = '', of: str = ''):
+    """of: what the title is about, for example a probe"""
+    close = tag('button.x', icon(CLOSE), on_click=lambda _: page.close(kind), aria_label='Close', title='Close') if kind in PANELS else None
+    head = tag('h2', tag('span', of), tag('i', '›'), title) if of else tag('h2', title, title=title)
+    return tag(f'section.mod.{kind}', tag('header', head, *tools, close), *body, tag('footer', *foot) if any(foot) else None,
+               key=kind, style=style, aria_label=f'{of}, {title}' if of else title)
 
 def choice(label: str, options: list, picked, choose, off: bool = False, kind: str = ''):
     """A few buttons, one of them pressed. options: (value, text)"""
@@ -54,44 +61,51 @@ def place(page, path, shown: str = ''):
     """A path that opens in the file manager."""
     return tag('button.place', shown or path.name, on_click=lambda _: page.open_path(path), title=str(path))
 
-def clock_time(seconds: float, fine: bool) -> str:
-    seconds = round(seconds, 3)
-    whole = int(seconds)
-    text = f'{whole // 3600}:{whole // 60 % 60:02}:{whole % 60:02}'
-    return text + f'{seconds % 1:.3f}'[1:] if fine else text
+
+# ── The session ───────────────────────────────────────────────
+
+def session_panel(page):
+    """As long as nothing is open: where everything is."""
+    config, sessions = page.run.config, page.run.sessions
+    seconds = sum(session.seconds or 0 for session in sessions)
+    says = f'{len(sessions)} recording{"s" if len(sessions) != 1 else ""}' + (f', {duration(seconds / 60)}' if seconds else '')
+    folders = [('Results', config['local_output']), ('Copies', config.get('remote_output'))]
+    return panel(page, 'session', page.run.name, [tag('small', says)],
+                 [tag('div.face', setting('Config', place(page, page.run.path)),
+                      *[setting(words, place(page, folder, str(folder)) if folder else tag('small', 'nowhere')) for words, folder in folders],
+                      note('Click a step, a probe or a recording to see more of it.') if sessions else None)], [])
 
 
 # ── A probe ───────────────────────────────────────────────────
 
 def probe_panel(page):
-    """The contacts of a probe with the units that were found on them. For the ADC, its inputs."""
-    probe = page.open['probe']
+    """The contacts of a probe with the units that were found on them, as in viz. For the ADC, its inputs."""
+    run, probe = page.run, page.open['probe']
     if probe == ADC:
         return inputs_panel(page)
     seen = page.know('probe', probe) or {}
-    says = f'{seen["good"]} good of {seen["units"]}' if seen.get('units') is not None else f'{seen["count"]} contacts' if 'count' in seen else ''
+    says = '' if 'count' not in seen else f'{seen["count"]} contacts' if 'units' not in seen else \
+        f'{seen["good"]} good of {seen["units"]}' if seen['units'] else 'no units'
+    sort = run.jobs.get(('sort', probe))
+    if 'units' in seen and sort and sort.state == 'out of date':
+        says += ', out of date'
     body = []
-    if seen.get('map'):
-        drawn = seen['map']
-        body = [tag(f'div.map{".found" if seen.get("units") is not None else ""}',
-                    tag('svg', tag('path.shank', d=drawn['shanks']),
-                        tag('path.contacts', d=drawn['contacts'], stroke_width=drawn['thick']),
-                        tag('path.others', d=drawn['others']), tag('path.good', d=drawn['good']),
-                        viewBox='0 0 240 298', role='img', aria_label=f'Contacts of {probe}'),
-                    *[tag('small', str(height) if height else '0 µm', style=f'bottom:{up}%') for height, up in drawn['marks']])]
+    if seen.get('map'):     # probe.js draws it, and writes into small.tell what is under the pointer
+        body = [tag('probe-map', data_map=json.dumps(seen['map'], separators=(',', ':')), role='img', aria_label=f'{probe}: {says}')]
+        if 'units' in seen:
+            body.append(tag('p.strengths', *[tag(f'span.{kind}', words) for kind, words in
+                                             (('good', 'good units'), ('others', 'other units'), ('none', 'no units'))]))
     elif seen.get('why'):
         body = [note(seen['why'])]
-    units = 'Filled: good units. Circles: the others.' if seen.get('units') else ''
-    return panel(page, 'probe', probe, [tag('small', says)], body, [tag('small', units)], colour(page.run, probe))
+    return panel(page, 'probe', probe, [tag('small.rest', says), tag('small.tell')], body, [], colour(run, probe))
 
 def inputs_panel(page):
     """Every input of the ADC, around the moment that the panel next to it shows."""
     i, at = page.moment or (0, 2)
     seen = page.know('inputs', page.run.sessions[i].path, at, near=True) or {}
     rows = [tag('div.in', tag('small', str(i)), tag('div.wave', paths(('', drawn)))) for i, drawn in enumerate(seen.get('paths', []))]
-    return panel(page, 'probe', 'ADC', [tag('small', f'{len(rows)} inputs' if rows else '')],
-                 [tag('div.ins', *rows)] if rows else [note(seen['why'])] if seen.get('why') else [],
-                 [tag('small', f'4 s at {clock_time(seen["at"], False)}' if rows else '')])
+    return panel(page, 'probe', 'ADC', [tag('small', f'{len(rows)} inputs, 4 s at {clock_time(seen["at"])}' if rows else '')],
+                 [tag('div.ins', *rows)] if rows else [note(seen['why'])] if seen.get('why') else [], [], colour(page.run, ADC))
 
 
 # ── A moment of a recording ───────────────────────────────────
@@ -137,6 +151,7 @@ def step_panel(page):
         short = [probe_label(name).removeprefix('Probe') for name in mine]
         labels = short if len(set(short)) == len(short) else [probe_label(name) for name in mine]
         tools = [choice('Probe', list(zip(mine, labels)), probe, lambda name: page.open_step(step, name))]
+    of = probe_label(probe) if probe and face != 'settings' and not (step == 'sync' and face == 'result') else ''
 
     ran = bool(job and job.state)
     tabs = [('settings', 'Settings')] * (step in SETTINGS) + [('result', 'Progress' if ran and job.state == 'running' else 'Result'),
@@ -177,7 +192,7 @@ def step_panel(page):
     else:
         foot = []
     return panel(page, 'step', step.capitalize(), tools, head + [tag('div.face', *body, key=face, style=colour(run, probe) if probe else '')],
-                 foot)
+                 foot, of=of)
 
 def again_button(page, step: str, probe: str) -> list:
     """Run one job again. A sort can hold work of yours, so that needs a second click. One that has failed goes on where it was."""
@@ -273,7 +288,7 @@ def progress(page, step: str, probe: str, job) -> list:
 
 def sync_result(page, probe, job) -> list:
     seen = page.know('sync') or {}
-    rows = [tag('small', ''), tag('small', 'Pulses'), tag('small', 'Off by up to')]
+    rows = [tag('small', ''), tag('small', 'Pulses'), tag('small', 'Clock error')]
     for name, pulses, off, wrong in seen.get('rows', []):
         rows += [tag('b', probe_label(name), style=colour(page.run, name)), tag('span', f'{pulses:,}'),
                  tag(f'span{".wrong" if wrong else ""}', off)]
@@ -302,11 +317,12 @@ def align_result(page, probe, job) -> list:
     wide = 2 * limit / len(bars)
     drawn = [tag('i', style=f'--v:{count / max(*bars, 1):.3f}', title=f'{count:,} pulses, {between(i * wide - limit, wide)}')
              for i, count in enumerate(bars)]
-    return [much(seen['off'], 'off at most', '.wrong' if seen['wrong'] else ''),
+    return [much(f'{seen["spikes"]:,}', 'spikes with their ADC time'),
+            tag(f'p{".wrong" if seen["wrong"] else ""}', f'Clock error up to {seen["off"]}'),
             tag('div', tag('div.hist', *drawn, role='img', aria_label=f'How far the pulses land from the ADC, at most {seen["off"]}'),
                 tag('div.axis', *[tag('small', text, style=f'left:{at}%') for text, at in
                                   ((f'−{limit:g}', 4), ('0', 50), (f'+{limit:g} µs', 93))])),
-            note(f'How far each of {seen["pulses"]:,} sync pulses lands from the ADC’s. {seen["spikes"]:,} spikes have their ADC time.')]
+            note(f'How far each of {seen["pulses"]:,} sync pulses lands from the ADC’s.')]
 
 def between(low: float, wide: float) -> str:
     late, near, far = low >= 0, min(abs(low), abs(low + wide)), max(abs(low), abs(low + wide))
@@ -329,4 +345,4 @@ def log(page, step: str, probe: str, job) -> list:
     lines = [tag(f'div{".wrong" if wrong else ""}', tag('span', time), text) for time, text, wrong in seen]
     return [tag('div.log', tag('div', *lines), tabindex='0', role='region', aria_label='Log', key=f'{step} {probe}')]
 
-PANELS = {'probe': probe_panel, 'moment': moment_panel, 'step': step_panel}
+PANELS = {'step': step_panel, 'probe': probe_panel, 'moment': moment_panel}

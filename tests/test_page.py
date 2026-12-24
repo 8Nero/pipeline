@@ -1,6 +1,7 @@
 """The page: what it shows, and what its buttons do to the config and the line. NiceGUI's own test user holds the page in
 Python, so there is no browser, no look and no real mouse."""
 import asyncio
+import json
 import logging
 import os
 import re
@@ -128,13 +129,17 @@ def says(folder) -> dict:
 def test_a_finished_run(finished):
     async def steps(window):
         await window.see('All done')
-        assert window.cell('ProbeA', 'sort') == '2 good' and window.cell('ProbeB', 'sync').endswith('µs')
+        assert window.cell('ProbeA', 'sort') == '2 of 4' and window.cell('ProbeB', 'sync').endswith('µs')
         assert [window.words(one) for one in window.find('', 'button.rh')] == ['0 8 s', '1 8 s']
         await window.see('Spikes by depth')
+        await window.see('Click a step, a probe or a recording', 'section.mod.session')
+        await window.until(lambda: window.cell('ProbeA', 'copy').endswith('MB'))
 
         # Every panel, from every side
         await window.click('ProbeA', 'button.nm')
-        await window.see('2 good of 4')         # one more is noise
+        await window.see('2 good of 4', 'section.mod.probe')        # one more is noise
+        drawn = json.loads((await window.see('2 good of 4', 'probe-map')).props['data-map'])
+        assert drawn['sorted'] and sum(contact[4] for contact in drawn['contacts']) == 4
         await window.click('ADC', 'button.nm')
         await window.see('12 inputs', 'section.mod.probe')
         await window.click('ProbeB during 1')
@@ -142,7 +147,7 @@ def test_a_finished_run(finished):
         await window.click('Next pulse')
         await window.click('0.3 ms')
         await window.see('µs', 'div.lane')
-        shows = {'sync': 'Off by up to', 'join': 'on disk', 'sort': 'good of 4 units', 'align': '500 spikes have their ADC time', 'copy': 'on the server'}
+        shows = {'sync': 'Clock error', 'join': 'on disk', 'sort': 'good of 4 units', 'align': '500 spikes with their ADC time', 'copy': 'on the server'}
         for step in STEPS:
             await window.click(f'ProbeA, {step}: done')
             await window.see(shows[step], 'section.mod.step')
@@ -153,6 +158,19 @@ def test_a_finished_run(finished):
                 await window.see('All probes')
             await window.click('Close', 'button', title='Close')
         assert not window.find('cannot be') and not window.find('unreadable')
+
+        # A step and a probe that are open together are about the same probe
+        titles = lambda: [window.words(one) for one in window.find('', 'h2')]
+        await window.click('Close', 'button', title='Close')        # the moment
+        await window.click('ADC', 'button.nm')
+        await window.click('ProbeA, sort: done')
+        await window.until(lambda: titles() == ['ProbeA › Sort', 'ProbeA'])
+        await window.click('ProbeB', 'button.nm')
+        await window.until(lambda: titles() == ['ProbeB › Sort', 'ProbeB'])
+        await window.click('ProbeA, align: done')
+        await window.until(lambda: titles() == ['ProbeA › Align', 'ProbeA'])
+        await window.click('ADC', 'button.nm')
+        await window.until(lambda: titles() == ['ADC'])
     on_page(finished, steps)
 
 
@@ -232,6 +250,12 @@ def test_change_undo_and_redo(tmp_path, sessions):
         await window.click('Copy', 'button.sh')
         await window.type('Folder for the copy', '')
         await window.until(lambda: says(folder)['remote_output'] is None)
+        await window.click('ADC', 'button.nm')
+        titles = lambda: [window.words(one) for one in window.find('', 'h2')][-2:]
+        await window.until(lambda: titles() == ['Copy', 'ADC'])     # a step that is off is about no probe, so it stays open
+        await window.type('Folder for the copy', str(tmp_path))
+        await window.see('ADC, copy:', 'button.cell')
+        assert titles() == ['Copy', 'ADC']
 
         # Someone else has changed the file
         text = (folder / 'config.yaml').read_text(encoding='utf-8') + '# mine\n'
@@ -315,6 +339,7 @@ def test_start_stop_and_go_on(tmp_path, sessions, monkeypatch):
         await window.see('Sorting ProbeA', seconds=60)
         await window.click('ProbeA, sort: running')
         await window.see('Drift correction', 'li')
+        assert [window.cell('ProbeA', step) for step in ('align', 'copy')] == ['after sort', 'after align'] and window.find('', 'button.cell.wait')
         for step, probe in (('sync', 'ProbeA'), ('join', 'ADC'), ('sort', 'ProbeA'), ('align', 'ProbeA'), ('copy', 'ADC')):
             await window.click(f'{probe}, {step}:')
             await window.see(step.capitalize(), 'section.mod.step')
@@ -354,6 +379,7 @@ def test_a_sort_that_fails_or_no_longer_fits(finished, sessions, monkeypatch):
         monkeypatch.delenv('KILOSORT_FAILS_FOR')
         write_config(finished, sessions[:1])
         await window.until(lambda: window.cell('ProbeB', 'sort') and window.find('ProbeB, sort: out of date'))
+        await window.see('ProbeB out of date', 'button.nm')
         await window.click('Continue')
         await window.see('Replace the sort of ProbeB?')
         await window.click('Keep both')
@@ -471,6 +497,7 @@ def test_only_what_is_missing_is_done_again(tmp_path, sessions, monkeypatch):
     async def steps(window):
         await window.click('Start')
         await window.see('1 problem', seconds=60)
+        assert [window.cell('ProbeA', step) for step in ('sort', 'align', 'copy')] == ['failed', 'needs sort', 'needs sort']
         mine.write_text(mine.read_text() + '99\tgood\n')
         monkeypatch.delenv('KILOSORT_FAILS_FOR')
         await window.click('ProbeA, sort: failed')
@@ -714,6 +741,50 @@ def test_a_click_before_the_plots_are_there(finished, sessions, monkeypatch):
     on_page(finished, steps)
 
 
+@pytest.mark.parametrize('step', ['sort', None])
+def test_you_leave_out_the_probe_that_is_open(finished, sessions, monkeypatch, step):
+    """The panels go on to the next probe if a step is open. Until the probe is read, the page still does what you click."""
+    real, answer = page.look.ASK['probe'], threading.Event()
+
+    async def steps(window):
+        await window.click('ProbeB', 'button.nm')
+        await window.see('2 good of 4', 'section.mod.probe')
+        if step:
+            await window.click(f'ProbeB, {step}: done')
+        monkeypatch.setitem(page.look.ASK, 'probe', lambda *args: answer.wait(60) and real(*args))
+        await window.click('ProbeB', 'button.sw')
+        await window.see('left out', 'button.nm')
+        await window.click('', 'button.rh', title=sessions[0])
+        await window.see('Next pulse', 'button')
+        titles = ['ProbeA › Sort', 'ProbeA'] if step else ['ProbeB']
+        await window.until(lambda: [window.words(one) for one in window.find('', 'h2')][1:] == titles)
+        answer.set()
+        await window.see('2 good of 4' if step else '8 contacts', 'section.mod.probe')
+    on_page(finished, steps)
+
+
+def test_the_board_does_not_wait_for_the_sizes_of_the_copies(finished, sessions, monkeypatch):
+    """To add up a copy on a slow server takes much longer than to look whether it is there."""
+    real, answer = page.look.ASK['copied'], threading.Event()
+    monkeypatch.setitem(page.look.ASK, 'copied', lambda *args: answer.wait(60) and real(*args))
+
+    async def steps(window):
+        await window.see('All done')
+        write_config(finished, sessions[:1])
+        await window.see('ProbeB, sort: out of date', 'button.cell', seconds=page.PATIENCE - 1)
+        await asyncio.sleep(page.PATIENCE)
+        assert window.cell('ProbeA', 'copy') == '' and not window.find('Waiting for the server')
+        answer.set()
+        await window.until(lambda: window.cell('ProbeA', 'copy').endswith('MB'))
+
+        # After a new copy, the size of the old one is not shown any more
+        monkeypatch.setitem(page.look.ASK, 'copied', lambda *_: 5 * 1024 ** 2)
+        record = finished / 'local' / 'test' / 'ProbeA' / 'status' / 'copy.json'
+        write_record(record, json.loads(record.read_text(encoding='utf-8')) | {'started': '2030-01-01 10:00:00+01:00'})
+        await window.until(lambda: window.cell('ProbeA', 'copy') == '5 MB', page.FULL / 2)
+    on_page(finished, steps)
+
+
 def test_keep_both_waits_for_your_last_change(finished, sessions, monkeypatch):
     real = page.configs.wrong_folder
     (finished / 'new_server').mkdir()
@@ -865,7 +936,8 @@ def test_the_command(finished):
                     time.sleep(.1)
         status, text, headers = ask('/')
         assert status == 200 and b'style.css' in text and headers['X-Frame-Options'] == 'DENY'
-        assert ask('/look/style.css')[0] == ask('/look/archivo.woff2')[0] == 200
+        for file in ('style.css', 'archivo.woff2', 'page.js', 'probe.js'):
+            assert ask(f'/look/{file}')[0] == 200
         assert ask('/', Host='a-website.com')[0] == 400
         again = subprocess.run(command, capture_output=True, text=True, timeout=60, cwd=Path(__file__).parents[1], env=env)
         assert f'open already: http://127.0.0.1:{port}' in again.stdout

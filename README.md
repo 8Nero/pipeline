@@ -56,8 +56,19 @@ gui /path/to/configs    # the folder with your config files
 gui                     # this folder, or the last one you used
 ```
 
-The page shows a run on one board: the recordings from left to right, a row for each probe and a column for each step. Click anything to open it. A step has its settings, its result and its log.
+The page shows a run on one board: the recordings from left to right, a row for each probe and a column for each step. Click anything to open it. A step and a probe open on the right, a moment of a recording opens below the board.
 
+| Mark | Step |
+|---|---|
+| ✓ | done, with the result: the clock error, the size, the good units, the number of spikes with an ADC time |
+| filling disc | running, and how long it still takes |
+| clock | waits for its turn, or for another step |
+| dot | not done. *stopped*: it was broken off, *Continue* does it again. *needs sort*: that step has failed, so this one cannot run |
+| ↻ | out of date or deleted, *Continue* does it again |
+| red | failed, or the result cannot be right. Click it to see why |
+
+- **A step** has its result and its log. Join, sort and copy also have settings.
+- **A probe** shows its contacts as `viz` does: strong where the sort has found a good unit, lighter where there are only other units, and pale where there are none. Point at a contact to see its name, its height and its units.
 - **A new session:** the page lists the recordings that are in no config yet. Pick them, and it writes the config.
 - **Changes** go into the config file at once, and you can undo them. Your comments in the file stay.
 - **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.

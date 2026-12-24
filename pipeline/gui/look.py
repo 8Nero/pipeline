@@ -39,11 +39,11 @@ class Job:
     state: str = ''                 # as in status.py
     why: str = ''
     record: dict = field(default_factory=dict)      # its status file
-    shows: str = ''                 # the result in a word or two
+    shows: str = ''                 # the result in a word or two, or how far it is
+    of: str = ''                    # of how many, for the units of a sort
     wrong: bool = False             # it is done, but the result cannot be right
     minutes: float | None = None    # how long it took, or will take
-    part: float | None = None       # how far it is, from 0 to 1, for the bar in the cell
-    of: int = 1                     # into how many pieces this bar is cut
+    part: float | None = None       # how far it is, from 0 to 1
     phases: list = field(default_factory=list)      # what it does one after the other
     at: int = 0                     # the number of the phase it is in
     share: float | None = None      # how much of this phase is done
@@ -178,7 +178,7 @@ def look(path: Path, line: list[dict]) -> Run:
     run.elsewhere = {probe for probe in run.probes if is_elsewhere(probe, config)}
     stand(run, line)
     run.problems = [(step, probe, f'{probe_label(probe)} {step}: {job.why.splitlines()[0] if job.state == "failed" else job.note}')
-                    for (step, probe), job in run.jobs.items() if job.state == 'failed' or job.wrong]
+                    for (step, probe), job in run.jobs.items() if has_failed(run, step, probe) or job.wrong]
     if not active and not any(session.missing for session in run.sessions):
         old = {probe: job.why for (step, probe), job in run.jobs.items() if step == 'sort' and job.state == 'out of date'}
         for step, probe in run.jobs:
@@ -205,7 +205,39 @@ def stand(run: Run, line: list[dict]) -> None:
         run.stands = 'done' if states <= {'done'} else 'ready' if states == {''} else 'partly'
 
 SORTED = .02        # how large a sort is, as a part of the joined file
-SHORT = ['Drift', 'Detect', 'Cluster', 'Extract', 'Cluster', 'Save']        # the phases of a sort, for its cell
+
+def in_run(run: Run) -> list[tuple[str, str]]:
+    """The jobs that this run does, or would do: all of them, or only those that it was started for."""
+    active = run.stands in ('waiting', 'running')
+    only, probes = (run.place['only'], run.place['probes']) if active else (None, None)
+    return [(step, probe) for step, probe in run.jobs if (not only or step in only)
+            and (probe in probes or probe_label(probe) in probes if probes else probe not in run.elsewhere)]
+
+def has_failed(run: Run, step: str, probe: str) -> bool:
+    """Whether a job has failed. Not if that was in an earlier run and this one does it again."""
+    job = run.jobs[step, probe]
+    again = {run.stands, run.place.get('state')} <= {'waiting', 'running'} and (step, probe) in in_run(run)      # not if it has ended just now
+    return job.state == 'failed' and not (again and datetime.fromisoformat(job.record['started']) < datetime.fromisoformat(run.place['since']))
+
+def held_up(run: Run, step: str, probe: str) -> str:
+    """The step of the same probe that has failed, so this one cannot run. Empty if there is none. As in run_script.run(), a step that
+    is not in the run holds up nothing."""
+    mine = in_run(run) if run.stands in ('waiting', 'running') else run.jobs
+    for need in STEPS[step]:
+        if (need, probe) in run.jobs and run.jobs[need, probe].state != 'done' and ((need, probe) in mine or (step, probe) not in mine):
+            if failed := need if has_failed(run, need, probe) else held_up(run, need, probe):
+                return failed
+    return ''
+
+def waits(run: Run, step: str, probe: str) -> tuple[bool, str]:
+    """Whether a job that is not done has its turn later in this run, and the step of the same probe that stands in its way: one that
+    has failed, or else the last one that has to end."""
+    failed = held_up(run, step, probe)
+    mine = in_run(run) if run.stands in ('waiting', 'running') else []
+    if failed or (step, probe) not in mine or has_failed(run, step, probe):
+        return False, failed
+    before = [need for need in STEPS[step] if (need, probe) in mine and run.jobs[need, probe].state != 'done']
+    return True, before[-1] if before else ''
 
 def set_times(run: Run) -> None:
     """How far the running jobs are, how long every job takes, and when all is done."""
@@ -224,17 +256,13 @@ def set_times(run: Run) -> None:
         if found := progress.progress(step, probe, config, printed):
             seen[step, probe] = found
             job.phases, job.at, job.share, job.note = found['phases'], found['at'], found['share'], found['note']
-            job.of = len(job.phases) if step == 'sort' else 1
-            job.part = (job.at + (job.share or 0)) / job.of if step == 'sort' else found['whole']
-            job.shows = SHORT[job.at] if step == 'sort' else f'{job.part:.0%}' if job.part is not None else ''
+            job.part, job.shows = found['whole'], f'{found["whole"]:.0%}' if found['whole'] is not None else ''
         still = progress.still(job.record, found, seconds)
         job.left = None if still is None else still / 60
         if step in KEPT:
             run.loses = max(run.loses, (now - datetime.fromisoformat(job.record['started'])).total_seconds() / 60)
 
-    only, probes = (run.place['only'], run.place['probes']) if active else (None, None)
-    jobs = [(step, probe) for step, probe in run.jobs if (not only or step in only)
-            and (probe in probes or probe_label(probe) in probes if probes else probe not in run.elsewhere)]
+    jobs = in_run(run)
     left = progress.time_left(jobs, {job: run.jobs[job].state for job in jobs}, config, run.place if active else {}, usual, seen)
     run.minutes = None if left is None else left / 60
 
@@ -277,10 +305,18 @@ def finish(job: Job, step: str, probe: str, run: Run) -> Job:
             seen = sync_errors(run, probe, job)
             job.shows, job.note = seen['off'], seen['fault']
             job.wrong = bool(job.note)
+        elif step == 'sync' and probe == ADC:
+            job.shows = 'reference'
+        elif step == 'join' and (written := joined(run.config, probe)):
+            job.shows = size(sum(written.values()))
         elif step == 'sort':
-            job.shows = f'{sum(unit["good"] for unit in units(run.config, probe))} good'
+            found = units(run.config, probe)
+            job.shows, job.of = str(sum(unit['good'] for unit in found)), f'of {len(found)}'
+        elif step == 'align' and job.why != OLD_SYNC:
+            job.shows = short(spikes(run.config, probe), ('', 'k', 'M', 'G'), 1000)
     except Exception as exc:        # one broken file must not hide everything else
         job.shows, job.note = 'unreadable', f'the results cannot be read ({type(exc).__name__}: {exc})'
+        job.wrong = job.state == 'done'
     return job
 
 def micro(value: float) -> str:
@@ -289,6 +325,18 @@ def micro(value: float) -> str:
         return '0 µs'
     size, unit = (value, 'µs') if value < 1000 else (value / 1e3, 'ms') if value < 1e6 else (value / 1e6, 's')
     return f'{size:.3g} {unit}' if size < 100 else f'{size:.0f} {unit}'
+
+def short(count: float, units: tuple, step: int) -> str:
+    """At most three digits, for the cells."""
+    for unit in units[:-1]:
+        if count < 999.5:
+            return f'{count:.3g} {unit}'.strip()
+        count /= step
+    return f'{count:.3g} {units[-1]}'
+
+def size(count: float) -> str:
+    """218 GB, 8.51 GB or 640 MB"""
+    return short(count, ('B', 'KB', 'MB', 'GB', 'TB'), 1024)
 
 
 # ── Results. Each is read once and kept until its files change ───
@@ -346,6 +394,19 @@ def units(config: dict, probe: str) -> list[dict]:
     if not found:
         raise FileNotFoundError(f'no results of a sort of {probe}')
     return plots.units(found)
+
+def spikes(config: dict, probe: str) -> int:
+    """How many spikes have their ADC time."""
+    return sum(plots.length_of(file) for file in sort_results(probe, where(probe, config)).values() if file.exists())
+
+def joined(config: dict, probe: str) -> dict[str, int]:
+    """Bytes of everything that a join wrote."""
+    folder, found = where(probe, config)['local_output'] / probe, {}
+    if is_joined(folder / 'concat'):
+        found['concat'] = sum(file.stat().st_size for file in files_in(folder / 'concat'))
+    if (eeg := folder / 'eeg.dat').exists() and probe != ADC:
+        found['eeg.dat'] = eeg.stat().st_size
+    return found
 
 
 # ── What the plots and panels show ────────────────────────────
@@ -465,7 +526,7 @@ def clouds(run: Run, probe: str) -> list:
 def probe(run: Run, name: str) -> dict:
     """The contacts of a probe and, once it is sorted, its units."""
     concat = where(name, run.config)['local_output'] / name / 'concat'
-    if (concat / 'probe.json').exists():
+    if any(concat.glob('probe*.json')):
         made = plots.read_probe(concat)
     else:
         path = next((session.path for session in run.sessions if not session.missing and name in streams_in(session.path)), None)
@@ -473,7 +534,7 @@ def probe(run: Run, name: str) -> dict:
             return {'why': 'This probe is in none of the recordings.'}
         made = get_layout(path, name).to_dict()
     found = units(run.config, name) if plots_ready(run, 'sort', name) else None
-    seen = {'count': len(made['contact_positions']), 'map': plots.probe_map(made, found or [])}
+    seen = {'count': len(made['contact_positions']), 'map': plots.probe_map(made, found)}
     if found is not None:
         seen |= {'units': len(found), 'good': sum(unit['good'] for unit in found)}
     return seen
@@ -509,7 +570,7 @@ def moment(run: Run, path: str, at: float, zoom: float) -> dict | None:
     lanes = [(name, *lane(run, name, session, place, here, zoom)) for name in used(run)]
     lanes.append((ADC, plots.sync_line([session.path], ADC, here, zoom)[0], 'reference', False))
     before, after = times[times < here - zoom / 4], times[times > here + zoom / 4]
-    return {'at': here, 'lanes': lanes, 'before': float(before[-1]) if len(before) else None,
+    return {'of': (path, at), 'at': here, 'lanes': lanes, 'before': float(before[-1]) if len(before) else None,
             'after': float(after[0]) if len(after) else None}
 
 def lane(run: Run, probe: str, session: Session, place: Path, at: float, zoom: float) -> tuple[str, str, bool]:
@@ -551,16 +612,12 @@ def sync(run: Run) -> dict:
 @asked
 def files(run: Run, name: str) -> list:
     """What a join wrote."""
-    folder, found = where(name, run.config)['local_output'] / name, []
-    if is_joined(folder / 'concat'):
-        found.append(('concat', sum(file.stat().st_size for file in files_in(folder / 'concat')), ''))
-    if (eeg := folder / 'eeg.dat').exists() and name != ADC:
-        wanted = run.jobs['join', name].record.get('settings', {}).get('target_fs')
+    found, rate = joined(run.config, name), ''
+    if 'eeg.dat' in found and (wanted := run.jobs['join', name].record.get('settings', {}).get('target_fs')):
         there = [session.path for session in run.sessions if not session.missing]
         fs = next((stream.fs for _, stream in plots.raw_recordings(there, name)), None)
-        rate = f'{fs / int(fs / wanted):.6g} Hz' if wanted and fs else ''      # not quite what the config wants, see decimate()
-        found.append(('eeg.dat', eeg.stat().st_size, rate))
-    return found
+        rate = f'{fs / int(fs / wanted):.6g} Hz' if fs else ''      # not quite what the config wants, see decimate()
+    return [(file, count, rate if file == 'eeg.dat' else '') for file, count in found.items()]
 
 @asked
 def sorted_units(run: Run, name: str) -> dict:
@@ -587,8 +644,8 @@ def errors(run: Run, name: str) -> dict:
         return {}
     seen = sync_errors(run, name)
     bars, limit = plots.histogram(seen['misses'])
-    spikes = sum(plots.length_of(file) for file in sort_results(name, where(name, run.config)).values() if file.exists())
-    return {'bars': bars, 'limit': limit, 'off': seen['off'], 'wrong': bool(seen['fault']), 'pulses': seen['pulses'], 'spikes': spikes}
+    return {'bars': bars, 'limit': limit, 'off': seen['off'], 'wrong': bool(seen['fault']), 'pulses': seen['pulses'],
+            'spikes': spikes(run.config, name)}
 
 @asked
 def disk(run: Run, side: str) -> dict | None:

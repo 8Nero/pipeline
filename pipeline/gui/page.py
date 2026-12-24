@@ -114,7 +114,8 @@ class Page:
             work['fresh'] = self.read_fresh
         await self.together(work)
         wanted = [key for key in self.wanted if key[0] not in SELDOM or not self.waited]
-        await self.together({key: partial(self.fetch, key) for key in wanted})
+        self.soon(self.together({key: partial(self.fetch, key, then_paint=True) for key in wanted if key[0] == 'copied'}))
+        await self.together({key: partial(self.fetch, key) for key in wanted if key[0] != 'copied'})
         self.paint()
 
     async def together(self, work: dict) -> None:
@@ -130,8 +131,9 @@ class Page:
 
     @property
     def late(self) -> bool:
-        """Whether something for the screen takes too long."""
-        return any(turn == self.turn and time.monotonic() - since > PATIENCE - .1 for (turn, _), (_, since) in self.going.items())
+        """Whether something for the screen takes too long. The sizes of the copies are only an extra, so nobody waits for them."""
+        return any(turn == self.turn and key[0] != 'copied' and time.monotonic() - since > PATIENCE - .1
+                   for (turn, key), (_, since) in self.going.items())
 
     async def read_list(self) -> None:
         self.runs = await aside(RESULTS, lambda: [look.glance(file, self.line) for file in configs.find(Path.cwd())])
@@ -178,9 +180,18 @@ class Page:
             if not isinstance(exc, OSError | ValueError):
                 logger.exception("The page cannot show this run")
                 trouble = f"This run cannot be shown. {type(exc).__name__}: {exc}"
+        if run and self.run:
+            for job, before in self.run.jobs.items():       # there is a new copy, so the size of the old one does not count
+                if job[0] == 'copy' and job in run.jobs and run.jobs[job].record.get('started') != before.record.get('started'):
+                    self.known.pop(('copied', job[1]), None)
         self.run, self.trouble = run, trouble
         if run:
             look.stand(run, self.line)      # the line has moved on while the run was read
+            there = self.open['step']
+            mine = [name for name in run.probes if there and (there[0], name) in run.jobs]
+            if mine and there not in run.jobs:      # the probe of the open step was left out, or the step was off
+                probe = self.open['probe'] if self.open['probe'] in mine else mine[0]
+                self.open |= {'step': (there[0], probe), 'probe': self.open['probe'] and probe}
         if self.asks and self.asks[0] == 'replace' and self.asks[1] != self.in_the_way(run):
             self.asks = None                # you have changed the config meanwhile, in another window or in an editor
 
@@ -219,7 +230,7 @@ class Page:
             return
         self.wanted.clear()
         if self.run:
-            below = [board.board(self), panels.tray(self)]
+            below = [board.board(self), *panels.below(self), panels.beside(self)]
         elif self.path:
             below = [tag('section.board', tag('div.start', tag('p.wrong', self.trouble) if self.trouble else tag('p.note', 'Reading …')))]
         else:
@@ -227,7 +238,8 @@ class Page:
         says = self.message or ('Waiting for the server …' if self.late else '')
         toast = tag(f'p.toast{".bad" if self.wrong and self.message else ""}', says, role='status', key='toast') if says else None
         content = [board.top(self), *below, toast]
-        draw(self.root, [tag('main.busy' if self.run and panels.opened(self) else 'main', *content)])
+        halved = '.halved' if self.run and 'moment' in panels.opened(self) else ''       # less room for the board
+        draw(self.root, [tag(f'main.run{halved}' if self.run else 'main', *content)])
 
     # ── Small steps ──────────────────────────────────────────
 
@@ -311,6 +323,9 @@ class Page:
 
     def open_probe(self, probe: str) -> None:
         self.open['probe'] = None if self.open['probe'] == probe else probe
+        there = self.open['step']
+        if self.open['probe'] and there and there[1] and there[1] != probe:     # both panels are about the same probe. The ADC has no sort
+            self.open['step'], self.asks = (there[0], probe) if (there[0], probe) in self.run.jobs else None, None
         self.paint()
 
     def open_moment(self, path: str, at: float) -> None:
@@ -336,10 +351,13 @@ class Page:
                 return self.close('step')
             jobs = {name: job for (one, name), job in self.run.jobs.items() if one == step}
             order = ['running', 'failed', 'out of date', 'stopped', 'done']
-            probe = min(jobs, key=lambda name: (order.index(jobs[name].state) if jobs[name].state in order else 9, name == ADC), default='')
+            probe = min(jobs, key=lambda name: (order.index(jobs[name].state) if jobs[name].state in order else 9,
+                                                name != self.open['probe'], name == ADC), default='')
         if not there or there[0] != step:
             self.face = None
         self.open['step'], self.asks = (step, probe), None
+        if self.open['probe'] and probe:
+            self.open['probe'] = probe
         self.paint()
 
     def set_face(self, face: str) -> None:
@@ -632,7 +650,7 @@ class Page:
 # ── Start ─────────────────────────────────────────────────────
 
 PORTS = range(8101, 8110)
-ICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="#15201a"/>'
+ICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="#171717"/>'
         '<path d="M2 9h3l2-5 2 8 2-3h3" fill="none" stroke="#fee35b" stroke-width="1.6"/></svg>')
 
 async def index(run: str = ''):

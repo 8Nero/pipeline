@@ -29,12 +29,56 @@ def test_results_that_are_only_on_the_server(finished):
     shutil.rmtree(finished / 'local' / 'test')
     run = seen(finished)
     assert states(run) == ALL_DONE and run.stands == 'done'
-    assert run.jobs['sort', 'ProbeA'].shows == '2 good'
+    assert (run.jobs['sort', 'ProbeA'].shows, run.jobs['sort', 'ProbeA'].of) == ('2', 'of 4')
     for kind in ('sync', 'sort', 'align'):
         rows = look.strips(run, kind)['rows']
         assert rows.keys() == {'ProbeA', 'ProbeB'} and all(all(row) for row in rows.values())
     assert look.probe(run, 'ProbeA')['units'] == 4
     assert look.moment(run, run.sessions[1].path, 3.0, .3)['lanes'][0][2].endswith('µs')
+
+
+def test_what_every_step_has_made(finished):
+    run, here = seen(finished), finished / 'local' / 'test'
+    shows = {probe: [run.jobs[step, probe].shows for step in STEPS if (step, probe) in run.jobs] for probe in run.probes}
+    concat = lambda probe: sum(file.stat().st_size for file in (here / probe / 'concat').rglob('*') if file.is_file())
+    assert shows['ProbeA'][0].endswith('µs') and shows['ProbeA'][2:] == ['2', '500', '']      # the size of a copy takes longer, so it comes later
+    assert shows['ProbeA'][1] == look.size(concat('ProbeA') + (here / 'ProbeA' / 'eeg.dat').stat().st_size)
+    assert shows[ADC] == ['reference', look.size(concat(ADC)), '']
+    assert [look.size(count) for count in (0, 999, 1023, 8.51 * 1024 ** 3, 218.4 * 1024 ** 3)] == \
+        ['0 B', '999 B', '0.999 KB', '8.51 GB', '218 GB']
+
+
+def test_what_a_step_waits_for(finished):
+    """A failed step holds up only those that need it, and without a run nothing has its turn."""
+    run = seen(finished)
+    waits = lambda *steps, probe='ProbeA': [look.waits(run, step, probe) for step in steps]
+    for step in ('sort', 'align', 'copy'):
+        run.jobs[step, 'ProbeA'].state = ''
+    assert waits('align') == [(False, '')]
+    early, late = '2020-01-01T00:00:00+00:00', '2100-01-01T00:00:00+00:00'      # the jobs of this run began in between
+    run.stands, run.place = 'running', {'state': 'running', 'only': None, 'probes': None, 'since': early}
+    run.jobs['sort', 'ProbeA'].state = 'running'
+    assert waits('align', 'copy') == [(True, 'sort'), (True, 'align')] and waits('copy', probe='ProbeB') == [(True, '')]
+    run.place |= {'only': ['sort'], 'probes': ['ProbeA']}
+    assert waits('align') == waits('sort', probe='ProbeB') == [(False, '')]
+
+    run.place |= {'only': None, 'probes': None}
+    run.jobs['sort', 'ProbeA'].state = 'failed'
+    assert waits('sort', 'align', 'copy') == [(False, ''), (False, 'sort'), (False, 'sort')]
+    run.place['since'] = late       # it failed in an earlier run, and this one does it again
+    assert waits('sort', 'align', 'copy') == [(True, ''), (True, 'sort'), (True, 'align')]
+    run.place['state'] = 'failed'   # this run has ended just now, so that is when it failed
+    assert look.has_failed(run, 'sort', 'ProbeA') and waits('align') == [(False, 'sort')]
+    run.place |= {'state': 'running', 'only': ['align', 'copy']}        # to go on without that sort
+    assert waits('sort', 'align', 'copy') == [(False, ''), (True, ''), (True, 'align')]
+    run.stands = 'partly'
+    assert waits('sort', 'align', 'copy') == [(False, ''), (False, 'sort'), (False, 'sort')]
+
+    # What needs the sort needs the join too
+    run.stands = 'running'
+    run.place |= {'only': None, 'since': early}
+    run.jobs['join', 'ProbeA'].state, run.jobs['sort', 'ProbeA'].state = 'failed', ''
+    assert waits('sort', 'align', 'copy') == [(False, 'join')] * 3
 
 
 def test_who_has_the_sort(finished):
@@ -185,7 +229,7 @@ def test_which_recordings_are_new(sessions):
 # ── What is wrong ─────────────────────────────────────────────
 
 @pytest.mark.parametrize('file, step, state, shows', [
-    ('sync_map.npy', 'sync', 'done', 'unreadable'), ('adc_spike_times.npy', 'align', 'out of date', ''),
+    ('sync_map.npy', 'sync', 'done', 'unreadable'), ('adc_spike_times.npy', 'align', 'out of date', 'unreadable'),
     ('kilosort/spike_clusters.npy', 'sort', 'done', 'unreadable'), ('kilosort/cluster_KSLabel.tsv', 'sort', 'done', 'unreadable'),
     ('status/sort.json', 'copy', 'done', ''),
 ])
@@ -196,6 +240,7 @@ def test_one_damaged_file_does_not_hide_the_rest(finished, file, step, state, sh
         run = seen(finished)
         assert run.jobs[step, 'ProbeA'].state in (state, 'out of date')
         assert run.jobs[step, 'ProbeA'].shows == shows or not content
+        assert run.jobs[step, 'ProbeA'].wrong == (shows == 'unreadable' and state == 'done') or not content      # so it is a problem
         assert states(run, 'ProbeB') == ALL_DONE
         for ask in ('sync', 'sort', 'align'):
             assert 'ProbeB' in look.strips(run, ask)['rows']
