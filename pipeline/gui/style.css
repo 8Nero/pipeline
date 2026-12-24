@@ -267,7 +267,6 @@ input:disabled{opacity:.6}
 @media(max-width:1080px){
   .board{--r:52px;--h:52px;grid-template-columns:126px minmax(0,1fr) 40px}
   .busy .board{--r:50px}
-  .joint .band::before{display:none}
   .pipes{grid-column:1/-1;margin-top:14px}
   .who{display:block;flex:none;width:123px;padding-left:48px;font-weight:600;overflow:hidden;text-overflow:ellipsis}
   .tray{grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)}
