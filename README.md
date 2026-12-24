@@ -61,7 +61,7 @@ The page shows a run on one board: the recordings from left to right, a row for 
 - **A new session:** the page lists the recordings that are in no config yet. Pick them, and it writes the config.
 - **Changes** go into the config file at once, and you can undo them. Your comments in the file stay.
 - **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.
-- **A sort is only replaced after you say so**, here and on the server. With *Keep both*, the new run gets a name and a config of its own, such as `monday_run2`. The page does not look at `overwrite` in the config.
+- **A sort is only replaced after you say so**, here and on the server. The server keeps the old one in `old_sorts`. With *Keep both*, the new run gets a name and a config of its own, such as `monday_run2`. The page does not look at `overwrite` in the config.
 - Only the computer itself can open the page. For a workstation, use remote desktop.
 
 ### In the Terminal
@@ -154,7 +154,9 @@ pipe /path/to/config.yaml --probes ProbeB         # workstation 2
 
 `--status` looks on the server for probes that are not on this computer, so every workstation shows what the others have copied. On the page, switch off the probes that another workstation does.
 
-A probe that is finished on the server is left alone, also if you delete it on this computer. To do it again here, use `--probes` and `overwrite: True`. This replaces its sort on the server too. If two workstations have sorted the same probe, the second copy stops, so the two sorts do not get mixed up.
+A probe that is finished on the server is left alone, also if you delete it on this computer. To do it again here, use `--probes` and `overwrite: True`. If two workstations have sorted the same probe, the second copy stops and says so.
+
+A sort on the server is never lost: if a new one takes its place, the old one goes to `<probe>/old_sorts/` there, with your work in phy. Delete it when you do not need it any more. Only `copy_mode: 'prompt'` does not do this, because it asks you about each file.
 
 ### Configuration
 

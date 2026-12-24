@@ -12,14 +12,17 @@ The ADC has no sort and no align. Each job also keeps a status file, see status.
 """
 from .probe import Probe, is_joined, plot_sync_drift, same_data, to_adc_time
 from .sort import FAILED, is_sorted, kilosort_fs
-from .status import is_copy, is_replaced, left_out, operation, sort_results, status_file
+from .status import (is_replaced, left_out, on_server, operation, other_recordings, read, same_sort, sort_results,
+                     status_file)
 from .utils import ADC, copy_to_remote, format_unit, has_step, patiently, timed
 from .decimation import decimate, is_decimated
 
 import subprocess
 import sys
 import numpy as np
+from datetime import datetime
 from functools import cache
+from itertools import count
 from pathlib import Path
 
 import spikeinterface as si
@@ -167,25 +170,59 @@ def align(name: str, config: dict) -> None:
                     output_file=output_file,
                     sync_map=sync_map)
 
+def set_aside(name: str, config: dict) -> None:
+    """Move a sort on the server to old_sorts, with its ADC times and its status, if the one from here takes its place, or if it
+    does not fit the recordings any more."""
+    local_dir, remote_dir, there = config['local_output'] / name, config['remote_output'] / name, on_server(config)
+    old = []
+    for results_dir, adc_times in sort_results(name, config).items():
+        folder = remote_dir / results_dir.relative_to(local_dir)
+        if folder.is_dir() and (not same_sort(results_dir, folder, name, config) if (results_dir / 'spike_times.npy').exists()
+                                else is_sorted(folder) and other_recordings('sort', name, there)):
+            old += [file for file in folder.iterdir() if not file.name.startswith('shank_')] + [remote_dir / adc_times.name]
+    if not old:
+        return
+    began = read(status_file('sort', name, there)).get('started') or str(datetime.fromtimestamp(old[0].stat().st_mtime))
+    place = remote_dir / 'old_sorts' / began[:16].replace(' ', '_').replace(':', '.')
+    if place.exists():
+        place = next(place for i in count(2) if not (place := place.with_name(f'{place.name[:16]}_{i}')).exists())
+
+    moved = []
+    try:
+        for file in old + [status_file(step, name, there) for step in ('align', 'sort')]:
+            if file.exists():
+                target = place / file.relative_to(remote_dir)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                patiently(lambda: file.replace(target))
+                moved.append((file, target))
+    except OSError:         # phy has one of them open
+        for file, target in reversed(moved):
+            target.replace(file)
+        raise
+    logger.info(f"The sort that was there is now in {place}")
+
 @operation
 def copy(name: str, config: dict) -> None:
-    """Copy everything of a probe to remote storage. With copy_joined: False the joined recording stays here."""
+    """Copy everything of a probe to remote storage. With copy_joined: False the joined recording stays here. If there is another
+    sort, it goes to old_sorts first, because it can hold hours of work in phy."""
     local_dir = config['local_output'] / name
     if config.get('remote_output') is None:
         raise ValueError("The config has no remote_output")
     if not local_dir.is_dir():
         raise FileNotFoundError(f"Nothing to copy, there is no {local_dir}")
 
-    remote_dir, anew = config['remote_output'] / name, set()
-    for results_dir, adc_times in sort_results(name, config).items() if has_step(name, 'sort') else []:
-        spikes = results_dir / 'spike_times.npy'
-        if is_sorted(results_dir) and not is_copy(spikes, remote_dir / spikes.relative_to(local_dir)):
-            anew |= {results_dir, adc_times}        # nothing of another sort may stay there, also if it is newer, such as labels
+    if has_step(name, 'sort') and config['copy_mode'] in ('newer', 'all'):
+        for per_shank in (False, True):     # both go along
+            set_aside(name, {**config, 'per_shank': per_shank})
+
+    # Files there that are newer only stay if they are about the same recordings
+    here, there = (read(status_file('join', name, place)).get('recordings') for place in (config, on_server(config)))
+    anew = {local_dir, local_dir / 'status', local_dir / 'concat', local_dir / 'concat' / 'properties'} if here and there and here != there else set()
 
     # In prompt mode, an answer of "all" or "skip-all" also counts for the probes that follow
     config['copy_mode'] = copy_to_remote(
         local_path=local_dir,
-        remote_path=remote_dir,
+        remote_path=config['remote_output'] / name,
         overwrite_mode=config['copy_mode'],
         skip=left_out(name, config),
         anew=anew,

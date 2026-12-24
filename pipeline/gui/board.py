@@ -91,7 +91,8 @@ def go(page) -> list:
         there = [probe for probe in probes if probe in run.only_there]
         which = 'It' if there == probes else f'The one of {names(there)}'
         why = f'{which} is only on the server, maybe from another computer' if there else 'It was made from other recordings'
-        return [news(f'Replace the sort of {names(probes)}?', f'{why}. Your work in phy goes too'),
+        kept = 'The server keeps it in the folder old_sorts' if there == probes else 'Your work in phy goes too'
+        return [news(f'Replace the sort of {names(probes)}?', f'{why}. {kept}'),
                 tag('button.btn', 'Replace', key='replace', disabled=not page.ripe, on_click=lambda _: page.start(again=page.asks[1])),
                 tag('button.btn.first-choice', 'Keep both', key='both', disabled=not page.ripe, on_click=page.keep_both),
                 tag('button.x', icon(CLOSE), key='no', on_click=lambda _: page.ask(None), aria_label='Cancel', title='Cancel')]

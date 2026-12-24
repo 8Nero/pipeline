@@ -593,6 +593,12 @@ def test_no_start_without_your_last_change(tmp_path, sessions, monkeypatch):
         await window.click('Start')
         await window.until(lambda: copies_to() == 'one')
         await window.see('test did not start. There is no folder', 'p.toast')
+        says = lambda: window.words(window.find('', 'p.toast')[-1])
+        await window.type('Folder for the results', str(tmp_path / 'nowhere'))
+        await window.until(lambda: says().startswith('There is no folder'))
+        await window.click('1250')      # you leave the field with a click on another setting
+        await asyncio.sleep(.5)
+        assert says().startswith('There is no folder')
         await window.click('test', aria_expanded='false')
         await window.type('Name', 'mouse12: day 3')
         await window.click('Start')
@@ -616,6 +622,7 @@ def test_no_start_without_your_last_change(tmp_path, sessions, monkeypatch):
         await window.click('Start')
         await window.until(lambda: runner.line())
         assert runner.line()[0]['output'][1] == str(tmp_path / 'one' / 'test')
+        assert not window.find('did not start', 'p.toast')
     on_page(folder, steps)
 
 

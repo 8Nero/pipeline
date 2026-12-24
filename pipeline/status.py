@@ -6,6 +6,7 @@ seconds, so one that has gone silent was broken off.
 Wherever the results themselves can show that they are complete and up to date, they decide and not this file. So runs
 from before there were status files are understood too. They count as done, with unknown settings.
 """
+import filecmp
 import os
 import platform
 import threading
@@ -64,8 +65,11 @@ def is_replaced(step: str, name: str, config: dict) -> bool:
 
 def check_not_running(step: str, name: str, config: dict) -> None:
     """Stop if another process does the same job right now."""
-    file = status_file(step, name, config)
-    if read(file).get('state') != 'running':
+    places = [config]
+    if step == 'copy' and has_step(name, 'sort') and server_answers(config):
+        places.append(on_server(config))        # another workstation can be at it
+    file = next((file for place in places if read(file := status_file(step, name, place)).get('state') == 'running'), None)
+    if file is None:
         return
     logger.warning(f"Seems to be running already. Watching for {2 * BEAT} s whether it still is")
     before = file.stat().st_mtime_ns
@@ -109,12 +113,12 @@ def is_only_there(name: str, config: dict) -> bool:
     return only
 
 def may_replace(name: str, config: dict) -> list[str | None]:
-    """The sorts that a new one replaces, here and on the server, by the time when they began: check_sorts has let it through.
-    None is a sort from before there were status files."""
+    """The sorts that a new one replaces, here and on the server, by the time when they began. None is a sort from before there
+    were status files. One of another workstation only counts if you have said yes."""
     file = status_file('sort', name, config)
     before = read(file) or read(file.with_suffix('.old'))
     found = [before.get('started')] if before or any((d / 'params.old').exists() for d in sort_results(name, config)) else []
-    if server_answers(config) and sorts_there(name, config):
+    if server_answers(config) and sorts_there(name, config) and (is_replaced('sort', name, config) or not other_sort(name, config)):
         found.append(read(status_file('sort', name, on_server(config))).get('started'))
     return list(dict.fromkeys(found + before.get('replaces', [])))
 
@@ -136,20 +140,31 @@ def is_copy(file: Path, copied: Path) -> bool:
         return False
     return here.st_size == there.st_size and abs(here.st_mtime - there.st_mtime) <= 2
 
+def same_sort(results_dir: Path, folder: Path, name: str, config: dict) -> bool:
+    """Whether a folder on the server holds the sort that is here. Also if the copy was broken off, or if your work in phy is
+    only there. Not every server keeps the times of the files."""
+    mine, theirs = (read(status_file('sort', name, place)).get('started') for place in (config, on_server(config)))
+    here, there = results_dir / 'spike_times.npy', folder / 'spike_times.npy'
+    if mine and mine == theirs or is_copy(here, there):
+        return True
+    if not mine and not theirs and there.exists():
+        return filecmp.cmp(here, there, shallow=False)
+    return all(is_copy(results_dir / file.name, file) for file in folder.iterdir() if file.is_file() and file.suffix != '.tmp')
+
 def check_copy(name: str, config: dict) -> None:
-    """Stop before the copy puts files of this computer between those of another sort on the server."""
+    """Stop before a sort of this computer takes the place of one that another workstation has copied to the server."""
     if not has_step(name, 'sort') or not server_answers(config) or is_replaced('sort', name, config):
         return
     there, mine = on_server(config), read(status_file('sort', name, config))
     kinds = [{**config, 'per_shank': per_shank} for per_shank in (False, True)]        # both go along
-    why = next(filter(None, (other_sort(name, kind) for kind in kinds if has_sort(name, kind))), '')
+    why = next(filter(None, (other_sort(name, kind) for kind in kinds if has_sort(name, kind) or status_file('sort', name, kind).exists())), '')
     if not has_sort(name, config) and has_sort(name, there) \
             and read(status_file('sort', name, there)).get('started') not in mine.get('replaces', []):
         if other := other_recordings('sort', name, there):      # its joined file and sync map would be replaced
             why = f"a sort of {probe_label(name)} that was {other}"
     if why:
-        raise ValueError(f"The server has {why}. The copy would mix up the two. To keep both, first move "
-                         f"{config['remote_output'] / name} to another folder. To replace it, use --only copy and overwrite: True")
+        raise ValueError(f"The server has {why}. To replace it, run pipe with --only copy and overwrite: True. "
+                         "It is then kept in the folder old_sorts there")
 
 def check_sorts(step: str, name: str, config: dict) -> None:
     """Stop before a sort of other recordings is replaced without a word from you."""

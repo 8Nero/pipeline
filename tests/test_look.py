@@ -1,5 +1,6 @@
 """What the page finds out about a run, also if something is missing, damaged or somewhere else."""
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -75,8 +76,15 @@ def test_a_file_is_missing_in_a_recording(finished, sessions, tmp_path):
 def test_a_failed_run_in_the_list(finished, sessions):
     line = [{'number': 1, 'state': 'failed', 'why': '', 'since': '2001-01-01 10:00:00+01:00', 'output': [str(finished / 'local' / 'test')]}]
     assert look.glance(finished / 'config.yaml', line).stands == 'done'         # by now
-    line[0] |= {'why': 'ProbeB sort: no more disk space', 'since': '2099-01-01 10:00:00+01:00'}
+    line[0] |= {'why': 'ProbeB sort: no more disk space', 'since': '2037-01-01 10:00:00+01:00'}
     assert look.glance(finished / 'config.yaml', line).stands == 'failed'       # the files are from the run before
+    line[0]['why'] = 'ProbeC sort: no more disk space'
+    assert look.glance(finished / 'config.yaml', line).stands == 'done'         # it was deleted
+    line[0]['why'] = 'Sessions not found'
+    assert look.glance(finished / 'config.yaml', line).stands == 'failed'
+    os.utime(finished / 'config.yaml', (2.14e9, 2.14e9))
+    assert look.glance(finished / 'config.yaml', line).stands == 'done'         # you have changed the config since then
+    line[0]['since'] = '2001-01-01 10:00:00+01:00'
     (finished / 'local' / 'test' / 'ProbeB' / 'status' / 'copy.json').unlink()      # it was refused, so there is no file
     assert look.glance(finished / 'config.yaml', line).stands == 'failed'
     write_config(finished, sessions, probe_filter=['ProbeB'])

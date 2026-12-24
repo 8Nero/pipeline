@@ -1,6 +1,7 @@
 """What a run looks like right now: read from its config, the recordings, the status files, the results and the logs.
 Nothing here changes anything. The page asks in the background, because the recordings can be on a slow server."""
 import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -255,11 +256,13 @@ def glance(path: Path, line: list[dict]) -> Run:
     run.stands = run.place.get('state', '')
     jobs = [(step, name) for name in run.probes for step in STEPS if has_step(name, step) and (step != 'copy' or config.get('remote_output'))]
     if run.stands == 'failed' and jobs and all(job in run.jobs and run.jobs[job].state == 'done' for job in jobs):
-        # These can be files of an earlier run, so look whether the job that has failed was done since then, or its probe left out
-        why, ended = run.place['why'], datetime.fromisoformat(run.place['since'])
-        failed = [(step, name) for step, name in jobs if why.startswith(f'{probe_label(name)} {step}: ')] or jobs
-        if all(datetime.fromisoformat(run.jobs[job].record['started']) >= ended for job in failed) \
-                or why.partition(' ')[0] in map(probe_label, config.get('probe_filter') or []):
+        # These can be files of an earlier run. So look whether the job that has failed was done since then, or is not in the run any
+        # more. If the reason names no job, whether any was done. After a change of the config, the reason does not count either
+        ended = datetime.fromisoformat(run.place['since'])
+        named = re.match(rf'(\S+) ({"|".join(STEPS)}): ', run.place['why'])
+        since = [datetime.fromisoformat(run.jobs[step, name].record['started']) >= ended for step, name in jobs
+                 if not named or (probe_label(name), step) == named.groups()]
+        if (all if named else any)(since) or path.stat().st_mtime > ended.timestamp():
             run.stands = 'done'
     return run
 

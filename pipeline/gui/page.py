@@ -81,12 +81,12 @@ class Page:
         self.busy = ''                  # what it is doing for you just now
         self.making = False             # whether it is writing a new session
         self.typed = {}                 # {(config, setting): something} for a folder that you have typed and that has not answered yet
-        self.refused = {}               # {config: (when, why)} for the last change, if it was not made
+        self.refused = {}               # {(config, setting): (when, why)} for the last change of a setting, if it was not made
         self.starting = set()           # configs whose run starts as soon as their last change is there
         self.lock = asyncio.Lock()      # one after the other
         self.trouble = ''               # why the config cannot be read
         self.stumbled = 0               # how often in a row that was so
-        self.message, self.wrong, self.timer = '', False, None
+        self.message, self.wrong, self.said, self.timer = '', False, 0, None
         self.known, self.wanted = {}, set()
         self.past, self.future = [], []         # texts of the config, for undo and redo
         self.seen, self.waited = None, FULL
@@ -232,7 +232,7 @@ class Page:
     # ── Small steps ──────────────────────────────────────────
 
     def say(self, text: str, wrong: bool = False) -> None:
-        self.message, self.wrong = text, wrong
+        self.message, self.wrong, self.said = text, wrong, time.monotonic()
         if self.timer:
             self.timer.cancel()
         self.timer = asyncio.get_running_loop().call_later(12 if wrong else 5, self.hush)
@@ -250,7 +250,9 @@ class Page:
             self.busy = words
             self.paint()        # also if something else has to end first
         async with self.lock:
-            self.message, worked = '', True
+            worked = True
+            if words or not self.wrong or time.monotonic() - self.said > 3:     # so you can read it if you go on with another setting
+                self.message = ''
             try:
                 self.paint()
                 await aside(DEEDS, fn, *args)
@@ -387,7 +389,7 @@ class Page:
                     past.append((before, after))
                     future.clear()
             except Exception as exc:
-                self.refused[path] = time.monotonic(), in_words(exc)
+                self.refused[path, ''] = time.monotonic(), in_words(exc)
                 raise
         await self.do('', go)
 
@@ -410,13 +412,13 @@ class Page:
             return {name: value} | ({'copy_mode': 'newer'} if name == 'remote_output' and 'copy_mode' not in config else {})
         this = self.path, self.past, self.future
         self.typed[self.path, name] = mine = object()
-        self.refused.pop(self.path, None)
+        self.refused.pop((self.path, name), None)
         why = await aside(RESULTS, configs.wrong_folder, value) if value and name.endswith('_output') else ''
         if self.typed.get((this[0], name)) is not mine:
             return
         del self.typed[this[0], name]
         if why:
-            self.refused[this[0]] = time.monotonic(), why
+            self.refused[this[0], name] = time.monotonic(), why
             return self.say(why, wrong=True)
         await self.change(values, this)
 
@@ -468,12 +470,12 @@ class Page:
 
     async def rename(self, name: str) -> None:
         name = name.lower().replace(' ', '_')        # as in load_config
-        self.refused.pop(self.path, None)
+        self.refused.pop((self.path, 'run_name'), None)
         why = configs.wrong_name(name)
         if name != self.run.name and any(job.state in ('done', 'out of date') for job in self.run.jobs.values()):
             why = f"The results are in a folder called {self.run.name}, so this session keeps its name"
         if why:
-            self.refused[self.path] = time.monotonic(), why
+            self.refused[self.path, 'run_name'] = time.monotonic(), why
             return self.say(why, wrong=True)
         await self.change(lambda config: {'run_name': name})
 
@@ -558,7 +560,7 @@ class Page:
             while any(config == path for config, _ in self.typed) or self.lock.locked() \
                     or self.path == path and self.seen is None and not self.trouble:
                 await asyncio.sleep(.1)
-            when, why = self.refused.pop(path, (0, ''))
+            when, why = max([self.refused.pop(key) for key in [*self.refused] if key[0] == path], default=(0, ''))
             if when > clicked - 1:      # you click on Start to leave a field, so the change can be refused just before that
                 return self.say(f'{name} did not start. {why}', wrong=True)
             return self.run if self.path == path else await aside(LOOKS, look.look, path, self.line)

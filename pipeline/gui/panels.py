@@ -184,7 +184,8 @@ def again_button(page, step: str, probe: str) -> list:
     run, whole = page.run, [[step, probe]]
     if page.asks == ('again', step, probe):
         there = ' on the server' if probe in run.elsewhere | run.only_there else ' here and on the server' if run.config.get('remote_output') else ''
-        return [note(f'This replaces the sort{there}, also what you changed in phy.', ''),
+        kept = 'The old one is kept in the folder old_sorts.' if there == ' on the server' else 'What you changed in phy here goes too.'
+        return [note(f'This replaces the sort{there}. {kept}', ''),
                 tag('div.acts', tag('button.btn.little.first-choice', 'Replace', key='replace', disabled=not page.ripe,
                                     on_click=lambda _: page.run_again(step, probe, whole)),
                     tag('button.btn.little', 'Keep it', key='keep', on_click=lambda _: page.ask(None)))]

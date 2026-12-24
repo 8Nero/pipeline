@@ -118,12 +118,15 @@ def carry_out(jobs: list[tuple[str, str]], config: dict, side_by_side: bool = Fa
 
     if any(step == 'copy' for step, name in jobs) and config.get('remote_output') is not None:
         # The logs, and whatever else lies next to the folders of the probes
-        copy_to_remote(
-            local_path=config['local_output'],
-            remote_path=config['remote_output'],
-            overwrite_mode=config['copy_mode'],
-            skip=list_probes({**config, 'probe_filter': None}),
-        )
+        try:
+            copy_to_remote(
+                local_path=config['local_output'],
+                remote_path=config['remote_output'],
+                overwrite_mode=config['copy_mode'],
+                skip=list_probes({**config, 'probe_filter': None}),
+            )
+        except OSError as exc:
+            logger.error(f"The logs were not copied. {exc}")
     return failed
 
 

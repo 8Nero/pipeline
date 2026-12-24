@@ -353,13 +353,14 @@ def rig_2(finished):
     file, labels = folder / 'status' / 'sort.json', folder / 'kilosort' / 'cluster_group.tsv'
     file.write_text(json.dumps(read(file) | {'computer': 'RIG-2', 'started': '2001-01-01 10:00:00+01:00'}))
     labels.write_text('cluster_id\tgroup\n77\tgood\n')
+    (folder / 'kilosort' / 'cluster_info.tsv').write_text('written by phy')
     os.utime(folder / 'kilosort' / 'spike_times.npy', (1e9, 1e9))
     os.utime(labels, (4e9, 4e9))
     return on_the_server(finished)
 
 
-def on_the_server(finished):
-    folder = finished / 'remote' / 'test' / 'ProbeA'
+def on_the_server(finished, folder='ProbeA'):
+    folder = finished / 'remote' / 'test' / folder
     return results(folder) | {file.name: file.read_bytes() for file in folder.glob('kilosort/*.tsv')}
 
 
@@ -389,6 +390,10 @@ def test_a_sort_of_another_workstation(finished, sessions, monkeypatch, capfd):
     assert pipe(write_config(finished, sessions)) == 0 and states(config) == ALL_DONE
     for file in ('kilosort/cluster_group.tsv', 'adc_spike_times.npy'):
         assert (here / file).read_bytes() == (there / file).read_bytes()
+    assert not (there / 'kilosort' / 'cluster_info.tsv').exists()
+    kept = on_the_server(finished, 'ProbeA/old_sorts/2001-01-01_10.00')
+    assert kept.items() <= (theirs | {'adc_spike_times.npy': b'theirs'}).items() and b'77' in kept['cluster_group.tsv']
+    assert {file.name for file in there.glob('old_sorts/*/status/*')} == {'sort.json', 'align.json'}
 
 
 def test_the_way_out_of_two_sorts(finished, sessions):
@@ -424,6 +429,67 @@ def test_a_copy_that_was_broken_off(finished, sessions, mode):
     config = write_config(finished, sessions, copy_mode=mode)
     assert pipe(config) == 0
     assert (states(config) == ALL_DONE) is (mode == 'newer')
+
+
+def test_a_server_that_does_not_keep_times(finished):
+    """It is still the same sort, so your labels there stay. Also without status files."""
+    there, config = finished / 'remote' / 'test' / 'ProbeA', finished / 'config.yaml'
+    labels = there / 'kilosort' / 'cluster_group.tsv'
+    labels.write_text('cluster_id\tgroup\n77\tgood\n')
+    for file in there.rglob('*'):
+        os.utime(file)
+    assert pipe(config) == 0 and '77' in labels.read_text()
+    for folder in finished.glob('*/test/*/status'):
+        shutil.rmtree(folder)
+    assert pipe(config) == 0 and '77' in labels.read_text() and not (there / 'old_sorts').exists()
+
+
+def test_the_server_cannot_be_reached(finished, sessions, capfd):
+    (finished / 'away').write_text('')
+    assert pipe(write_config(finished, sessions, remote_output=str(finished / 'away' / 'remote')), '--only', 'copy') == 1
+    said = capfd.readouterr().err
+    assert '3 of 3 jobs not done' in said and 'The logs were not copied' in said and 'Traceback' not in said
+
+
+def test_the_old_sort_is_open_in_phy(finished, sessions, monkeypatch, capfd):
+    """Then Windows does not move a file. Nothing is half moved, and the next copy does it."""
+    rig_2(finished)
+    there = finished / 'remote' / 'test' / 'ProbeA'
+    before = {file for file in there.rglob('*') if file.is_file()}
+    monkeypatch.setattr(Path, 'replace', lambda self, target, real=Path.replace: real(self, target) if self.name != 'spike_clusters.npy'
+                        else raise_(PermissionError(13, 'It is open in another program', str(self))))
+    assert pipe(write_config(finished, sessions, overwrite=True), '--only', 'copy', '--probes', 'ProbeA') == 1
+    assert 'open in another program' in capfd.readouterr().err
+    assert {file for file in there.rglob('*') if file.is_file()} == before
+
+
+def raise_(error):
+    raise error
+
+
+def test_another_workstation_is_copying(finished, monkeypatch, capfd):
+    monkeypatch.setattr(status, 'BEAT', .2)
+    file = finished / 'remote' / 'test' / 'ProbeA' / 'status' / 'copy.json'
+    file.write_text(json.dumps(read(file) | {'state': 'running', 'computer': 'RIG-2'}))
+    ended = threading.Event()
+    threading.Thread(target=lambda: [os.utime(file) for _ in iter(lambda: ended.wait(.05), True)], daemon=True).start()
+    try:
+        assert pipe(finished / 'config.yaml', '--only', 'copy') == 1 and 'Already running, started on RIG-2' in capfd.readouterr().err
+    finally:
+        ended.set()
+    assert read(file)['computer'] == 'RIG-2'
+
+
+def test_half_a_sort_is_not_copied_over_another_one(finished, sessions, monkeypatch, capfd):
+    """It was broken off, and did not know about the one there, because the server was away. To try it again is no yes."""
+    here, theirs = finished / 'local' / 'test' / 'ProbeA', rig_2(finished)
+    shutil.rmtree(here / 'kilosort')
+    (here / 'status' / 'sort.json').unlink()
+    failed_sort(monkeypatch, write_config(finished, sessions, remote_output=None), '--only', 'sort')
+    np.save(here / 'kilosort' / 'spike_times.npy', np.arange(5))
+    config = write_config(finished, sessions)
+    for only in ('copy', 'sort', 'copy'):
+        assert pipe(config, '--only', only, '--probes', 'ProbeA') == 1 and on_the_server(finished) == theirs
 
 
 def test_one_shank_is_sorted_later(finished, sessions, monkeypatch):
