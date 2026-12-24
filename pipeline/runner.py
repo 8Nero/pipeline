@@ -256,7 +256,7 @@ def work(number: int) -> None:
         from .run_script import carry_out, choose
         config = with_again(setup_pipeline(file(number, 'yaml')), run.get('again')) | {'since': run['added']}
         config['job_kwargs'] = {**config.get('job_kwargs', {}), 'progress_bar': True}      # the page reads the bars in the log
-        failed = carry_out(choose(config, run['only'], run['probes']), config, side_by_side=True, since=run['added'])
+        failed = carry_out(choose(config, run['only'], run['probes']), config, side_by_side=True)
         reasons = [f'{probe_label(name)} {step}: {why}' for (step, name), why in failed.items()]
     except Exception as exc:
         logger.exception("The run failed")

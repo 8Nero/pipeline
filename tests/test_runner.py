@@ -10,10 +10,10 @@ import time
 
 import pytest
 
-from conftest import results, write_config
+from conftest import pipe, results, write_config
 from pipeline import run_script, runner
-from pipeline.run_script import LANES, plan, run
-from pipeline.status import state
+from pipeline.run_script import LANES, carry_out, choose, plan, run
+from pipeline.status import state, timestamp
 from pipeline.utils import STEPS, load_config
 
 
@@ -66,6 +66,20 @@ def test_what_a_run_has_replaced_is_not_replaced_again(tmp_path, sessions, monke
     number = runner.start(number)
     assert wait_until(over)[number]['state'] == 'done'
     assert '99\tgood' in mine.read_text() and (mine.parents[1] / 'shank_1' / 'params.py').exists()
+
+
+def test_a_new_sort_is_copied_although_the_old_one_was_copied_meanwhile(finished, sessions):
+    """The run was broken off before its sort. Then someone has worked in phy and copied that, and now the run goes on."""
+    file, since = write_config(finished, sessions), timestamp()
+    old = finished / 'local' / 'test' / 'ProbeA' / 'kilosort' / 'cluster_group.tsv'
+    old.write_text(old.read_text() + '99\tgood\n')
+    assert pipe(file, '--only', 'align', 'copy') == 0
+    config = load_config(file) | {'overwrite': [['sort', 'ProbeA']], 'since': since}
+    assert carry_out(choose(config, probes=['ProbeA']), config) == {}
+    assert [state(step, 'ProbeA', config)[0] for step in STEPS] == ['done'] * 5
+    there = finished / 'remote' / 'test' / 'ProbeA'
+    assert '99' not in (there / 'kilosort' / 'cluster_group.tsv').read_text()
+    assert ['99' in file.read_text() for file in there.glob('old_sorts/*/kilosort/cluster_group.tsv')] == [True]
 
 
 def test_what_may_be_replaced_when_a_run_goes_on(tmp_path, monkeypatch):

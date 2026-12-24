@@ -54,7 +54,7 @@ def choose(config: dict, only: list[str] | None = None, probes: list[str] | None
 
 def run(jobs: list[tuple[str, str]], config: dict, side_by_side: bool = False) -> dict[tuple[str, str], str]:
     """Do the jobs, one after the other or side by side. A failed job stops only the jobs that need it.
-    Returns what was not done, and why."""
+    With `since` in the config, what was done after this time is left out. Returns what was not done, and why."""
     waiting, ended, failed, change = list(jobs), [], {}, threading.Condition()
 
     def next_job(steps):
@@ -69,12 +69,15 @@ def run(jobs: list[tuple[str, str]], config: dict, side_by_side: bool = False) -
                 change.wait()
 
     def do(step, name):
-        missing = [need for need in STEPS[step] if (need, name) in failed]
-        if missing:
-            failed[step, name] = f"not started, because {missing[0]} failed"
-            logger.warning(failed[step, name].capitalize())
-            return
         try:
+            if config.get('since') and done_since(config['since'], step, name, config):     # not earlier: a new sort changes the rest
+                logger.info("Already done")
+                return
+            missing = [need for need in STEPS[step] if (need, name) in failed]
+            if missing:
+                failed[step, name] = f"not started, because {missing[0]} failed"
+                logger.warning(failed[step, name].capitalize())
+                return
             getattr(operations, step)(name, config)
         except (Exception, SystemExit) as exc:      # the jobs side by side would wait for ever for one that just ends
             failed[step, name] = f"{type(exc).__name__}: {exc}"
@@ -100,13 +103,12 @@ def run(jobs: list[tuple[str, str]], config: dict, side_by_side: bool = False) -
     return failed
 
 
-def carry_out(jobs: list[tuple[str, str]], config: dict, side_by_side: bool = False, since: str = '') -> dict[tuple[str, str], str]:
-    """Do the jobs, say how it went, and copy the logs. since: leave out what was done after this time.
-    Returns what was not done, and why."""
+def carry_out(jobs: list[tuple[str, str]], config: dict, side_by_side: bool = False) -> dict[tuple[str, str], str]:
+    """Do the jobs, say how it went, and copy the logs. Returns what was not done, and why."""
     if any(step == 'sort' for step, name in jobs):
         check_gpu()
 
-    failed = run([job for job in jobs if not (since and done_since(since, *job, config))], config, side_by_side)
+    failed = run(jobs, config, side_by_side)
 
     logger.info('=' * 80)
     if failed:
