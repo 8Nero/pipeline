@@ -230,8 +230,7 @@ def board(page):
     names = tag('div.names', tag('div.hd.what', tag('p', title, tag('small', unit))),
                 *[band(name(page, probe), probe, style, kind, '.name') for probe, style, kind in rows])
     time = tag('div.time', *[recording(page, i, rows) for i in range(len(run.sessions))], style=f'--m:{len(run.sessions)}')
-    joint = tag('div.joint', tag('div.hd', plus(page)),
-                *[band([], probe, style, kind, '.off' if probe in run.off else '') for probe, style, kind in rows])
+    joint = tag('div.joint', tag('div.hd', plus(page)))
     pipes = tag('div.pipes', tag('div.hd', tag('b.who', ''), *[step_header(page, step) for step in STEPS]),
                 *[band([tag('b.who', probe_label(probe)), *[cell(page, step, probe) for step in STEPS]], probe, style, kind) for probe, style, kind in rows])
     return tag('section.board', names, time, joint, pipes, style=f'--n:{len(rows)}', aria_label='Recordings and steps of every probe')
