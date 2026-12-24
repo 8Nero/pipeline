@@ -14,7 +14,7 @@ from .probe import Probe, is_joined, plot_sync_drift, same_data, to_adc_time
 from .sort import FAILED, is_sorted, kilosort_fs
 from .status import (is_replaced, left_out, on_server, operation, other_recordings, read, same_sort, sort_results,
                      status_file)
-from .utils import ADC, copy_to_remote, format_unit, has_step, patiently, timed
+from .utils import ADC, copy_to_remote, format_duration, format_unit, has_step, patiently, timed
 from .decimation import decimate, is_decimated
 
 import subprocess
@@ -31,11 +31,23 @@ from loguru import logger
 
 def interpolate(spike_times, sync_map, output_file):
     log = logger.bind(stage="interp")
+    adc_times = to_adc_time(spike_times, sync_map)
+    moved = moved_by(adc_times, output_file)
     part_file = Path(output_file).with_suffix('.part')
     with open(part_file, 'wb') as file:
-        np.save(file, to_adc_time(spike_times, sync_map))
+        np.save(file, adc_times)
     patiently(lambda: part_file.replace(output_file))
     log.info(f"{spike_times.shape[0]} spikes → {Path(output_file).name}")
+    if moved > 1e-3:
+        log.warning(f"The spikes have moved by up to {format_duration(moved)}, compared with the last align")
+
+def moved_by(adc_times: np.ndarray, output_file: Path) -> float:
+    """How many seconds the ADC times differ from those that are there already. 0 if those are of other spikes."""
+    try:
+        before = np.load(output_file)
+        return float(np.abs(adc_times - before).max(initial=0)) if before.shape == adc_times.shape else 0
+    except (OSError, ValueError, EOFError):
+        return 0
 
 def load_probe(name: str, config: dict) -> Probe:
     """One probe, or the ADC, with all its recordings and sync pulses. Read once and then kept."""
@@ -84,7 +96,7 @@ def downsample(
 
 @operation
 def sync(name: str, config: dict) -> None:
-    """Map the clock of a probe to the clock of the ADC. For the ADC itself: its samples to its timestamps."""
+    """Map the clock of a probe to the clock of the ADC. For the ADC itself: its samples to seconds."""
     probe, adc = load_probe(name, config), load_probe(ADC, config)
     probe.check_pulses()
     adc.check_pulses()
@@ -92,14 +104,14 @@ def sync(name: str, config: dict) -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if name == ADC:
-        samples, periods_samples = probe.build_global_references(mode='sample_number')
-        timestamps, periods_timestamps = probe.build_global_references(mode='timestamp')
-        np.save(output_dir / 'sync_map.npy', np.column_stack([samples, timestamps]))
-        np.save(output_dir / 'periods_samples.npy', np.asarray(periods_samples, dtype=np.int64))
-        np.save(output_dir / 'periods_timestamps.npy', np.asarray(periods_timestamps, dtype=np.float64))
+        periods_samples, periods_timestamps = probe.periods()
+        np.save(output_dir / 'sync_map.npy', probe.timeline())
+        np.save(output_dir / 'periods_samples.npy', periods_samples)
+        np.save(output_dir / 'periods_timestamps.npy', periods_timestamps)
     else:
-        np.save(output_dir / 'sync_map.npy', probe.sync_to(adc))
-        plot_sync_drift(prb=probe, target=adc, save_path=output_dir / 'sync_drift.png')
+        sync_map = probe.sync_to(adc)
+        np.save(output_dir / 'sync_map.npy', sync_map)
+        plot_sync_drift(probe, adc, sync_map, save_path=output_dir / 'sync_drift.png')
     logger.info(f"Saved → {output_dir / 'sync_map.npy'}")
 
 @operation
@@ -153,7 +165,7 @@ def sort(name: str, config: dict) -> None:
 
 @operation
 def align(name: str, config: dict) -> None:
-    """Interpolate the spike times of a probe to ADC time."""
+    """Interpolate the spike times of a probe to ADC time. If the whole probe and its shanks were both sorted, those of both."""
     output_dir = config['local_output'] / name
     sync_map = np.load(output_dir / 'sync_map.npy')
 
@@ -161,6 +173,9 @@ def align(name: str, config: dict) -> None:
     if not any(is_sorted(d) for d in results):
         raise FileNotFoundError(f"No Kilosort results in {output_dir / 'kilosort'}")
 
+    other = {**config, 'per_shank': not config.get('per_shank')}
+    if not other_recordings('sort', name, other):
+        results |= {results_dir: file for results_dir, file in sort_results(name, other).items() if is_sorted(results_dir)}
     for results_dir, output_file in results.items():
         if not is_sorted(results_dir):
             logger.warning(f"No Kilosort results in {results_dir}")

@@ -11,8 +11,8 @@ import numpy as np
 from .. import runner
 from ..probe import get_layout, is_joined, lacks, streams_in
 from ..sort import kilosort_fs
-from ..status import (KEPT, ONLY_THERE, has_sort, is_elsewhere, left_out, old_sorts, phy_caches, sort_results, server_answers, standings,
-                      status_file, where)
+from ..status import (KEPT, OLD_SYNC, ONLY_THERE, has_sort, is_elsewhere, left_out, old_sorts, old_sync, phy_caches, sort_results,
+                      server_answers, standings, status_file, where)
 from ..utils import ADC, STEPS, files_in, has_step, probe_label, read_record
 from . import configs, plots, progress
 
@@ -20,7 +20,6 @@ GONE = 'This recording cannot be found.'
 LARGE = 1000        # µs. A pulse that lands farther away than this is not noise, some pulses must be missing
 SILENT = 10         # s. Pulses that end so long before those of the ADC were cut off, for example by a loose cable
 QUIET = 60          # s. Pulses can be switched off a little before the end of a recording, but not so long
-APART = 1           # s. All streams of a recording start together, so pulses that are farther apart belong to different chirps
 
 
 @dataclass
@@ -264,6 +263,9 @@ def glance(path: Path, line: list[dict]) -> Run:
                  if not named or (probe_label(name), step) == named.groups()]
         if (all if named else any)(since) or path.stat().st_mtime > ended.timestamp():
             run.stands = 'done'
+    for (step, name), job in run.jobs.items():
+        if step in ('sync', 'align') and job.state == 'done' and old_sync(name, config):
+            job.state = 'out of date'
     return run
 
 def finish(job: Job, step: str, probe: str, run: Run) -> Job:
@@ -271,7 +273,7 @@ def finish(job: Job, step: str, probe: str, run: Run) -> Job:
     try:
         if job.state not in ('done', 'out of date'):
             pass
-        elif step == 'sync' and probe != ADC:
+        elif step == 'sync' and probe != ADC and job.why != OLD_SYNC:
             seen = sync_errors(run, probe, job)
             job.shows, job.note = seen['off'], seen['fault']
             job.wrong = bool(job.note)
@@ -322,19 +324,21 @@ def _errors(config: dict, probe: str, periods: tuple, same: bool) -> dict:
     ours, adc = _sync_files(config, probe)
     sync_map, periods, silent = np.load(ours), np.array(periods), 0
     misses, pieces = plots.misses(sync_map, periods), plots.by_recording(sync_map, periods)
+    last = np.searchsorted(sync_map[:, 1], periods[:, 2]) - 1
+    ends = sync_map[last, 1]        # of the probe or the ADC in every recording
+    alone = sync_map[last, 0] - sync_map[np.searchsorted(sync_map[:, 1], ends - 1e-4), 0]     # after the ADC, all at one time
     if same:
-        pairs = zip(pieces, plots.by_recording(np.load(adc), periods))
-        silent = max((theirs[-1, 1] - mine[-1, 1] for mine, theirs in pairs if len(mine) and len(theirs)), default=0)
-    quiet = max((period[2] - piece[-1, 1] for piece, period in zip(pieces, periods) if len(piece)), default=0)
-    starts = [np.median(piece[:, 0] - piece[:, 1]) for piece in pieces if len(piece)]
-    apart, most = float(np.abs(np.diff([0, *starts])).max(initial=0)), plots.largest(misses)
-    off = micro(apart * 1e6 if apart > APART else most)
+        both = zip(pieces, plots.by_recording(np.load(adc), periods), ends)
+        silent = max((min(theirs[-1, 1], end) - mine[-1, 1] for mine, theirs, end in both if len(mine) and len(theirs)), default=0)
+    quiet = max((end - piece[-1, 1] for piece, end in zip(pieces, ends) if len(piece)), default=0)
+    early = [(int(i), float(seconds)) for i, seconds in zip(periods[:, 0], periods[:, 2] - ends - alone) if abs(seconds) > SILENT]
+    most = plots.largest(misses)
+    off = micro(most)
     fault = f'some pulses land {off} away from the ADC, so some must be missing' if most > LARGE else \
-        f'in one recording, the pulses are paired with those of the ADC about {apart:.0f} s away' if apart > APART else \
         f'the pulses of a recording stop {silent:.0f} s before those of the ADC' if silent > SILENT else \
         f'the pulses of a recording stop {quiet:.0f} s before it ends' if quiet > QUIET else ''
-    return {'pulses': len(sync_map), 'off': off, 'fault': fault, 'misses': misses, 'drift': plots.drift(sync_map, periods),
-            'map': sync_map}
+    return {'pulses': sum(map(len, pieces)), 'off': off, 'fault': fault, 'early': early, 'misses': misses, 'drift': plots.drift(sync_map, periods),
+            'map': sync_map, 'times': np.concatenate([piece[:, 1] for piece in pieces])}
 
 @kept(_sort_files)
 def units(config: dict, probe: str) -> list[dict]:
@@ -400,7 +404,7 @@ def strips(run: Run, kind: str) -> dict:
         try:
             if plots_ready(run, 'sync', probe):
                 synced[probe] = sync_errors(run, probe)
-        except (OSError, ValueError, LookupError):      # the cell says that it cannot be read, and the others have their plot
+        except (OSError, ValueError, LookupError, EOFError):        # the cell says that it cannot be read, and the others have their plot
             pass
     top = plots.round_up(max(plots.largest(seen['drift']) for seen in synced.values())) if synced else None
     rows, own = {}, []
@@ -424,7 +428,7 @@ def strips(run: Run, kind: str) -> dict:
 
 def plots_ready(run: Run, step: str, probe: str) -> bool:
     job = run.jobs.get((step, probe))
-    return bool(job) and job.state in ('done', 'out of date')
+    return bool(job) and job.state in ('done', 'out of date') and job.why != OLD_SYNC
 
 PICTURES = {}       # {name: PNG}, for the address /spikes/<name>.png
 
@@ -522,22 +526,27 @@ def lane(run: Run, probe: str, session: Session, place: Path, at: float, zoom: f
         return plots.sync_line([session.path], probe, at, zoom)[0], word, False
     periods = plots.raw_periods(synced)
     start = periods[periods[:, 0] == synced.index(session.path)][0, 1]
-    sync_map = sync_errors(run, probe)['map']
-    drawn, off = plots.sync_line(synced, probe, start + at, zoom, sync_map)
-    if np.abs(sync_map[:, 1] - start - at).min() > 1e-3:
+    seen = sync_errors(run, probe)
+    drawn, off = plots.sync_line(synced, probe, start + at, zoom, seen['map'])
+    if np.abs(seen['times'] - start - at).min(initial=1) > 1e-3:
         return drawn, 'no pulse', True
     sign = '' if off is None or abs(off) < .05 else '−' if off < 0 else '+'
     return drawn, '' if off is None else sign + micro(abs(off)), off is not None and abs(off) > LARGE
 
 @asked
 def sync(run: Run) -> dict:
-    """A row for every probe: its pulses and how far they are off."""
-    rows = []
+    """A row for every probe: its pulses and how far they are off. And where one of the two stopped before the other, which is no fault."""
+    rows, notes, short = [], [], {Path(session.path).name: session.name for session in run.sessions}
     for name in used(run):
         if plots_ready(run, 'sync', name):
             seen = sync_errors(run, name)
             rows.append((name, seen['pulses'], seen['off'], bool(seen['fault'])))
-    return {'rows': rows}
+            for i, seconds in seen['early']:
+                place = seen['names'][i] if seen['names'] else 'one recording'
+                first, then = (probe_label(name), 'the ADC') if seconds > 0 else ('The ADC', probe_label(name))
+                notes.append(f'{first} stops {abs(seconds):.0f} s before {then} in {short.get(place, place)}.'
+                             + (' All spikes after that get the same time.' if seconds < 0 else ''))
+    return {'rows': rows, 'notes': notes}
 
 @asked
 def files(run: Run, name: str) -> list:
@@ -574,6 +583,8 @@ def sorted_units(run: Run, name: str) -> dict:
 @asked
 def errors(run: Run, name: str) -> dict:
     """How far the pulses of a probe land from the ADC, for the histogram."""
+    if not plots_ready(run, 'align', name):
+        return {}
     seen = sync_errors(run, name)
     bars, limit = plots.histogram(seen['misses'])
     spikes = sum(plots.length_of(file) for file in sort_results(name, where(name, run.config)).values() if file.exists())

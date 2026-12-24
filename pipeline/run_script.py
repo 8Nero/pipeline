@@ -9,7 +9,7 @@ from loguru import logger
 
 from . import operations
 from .probe import list_probes
-from .status import check_sorts, done_since, is_elsewhere, not_done_there, table
+from .status import OLD_SYNC, check_sorts, done_since, is_elsewhere, not_done_there, old_sync, table, where
 from .utils import (STEPS, add_choice, check_gpu, copy_to_remote, has_step, load_config, probe_label, setup_logger,
                     setup_pipeline)
 
@@ -38,9 +38,13 @@ def choose(config: dict, only: list[str] | None = None, probes: list[str] | None
     if there:
         logger.info(f"On the server already, so not done here: {', '.join(map(probe_label, there))}. "
                     "To do it again here, use --probes and overwrite: True")
+    old = [name for name in there if old_sync(name, where(name, config))]
     for name in there:
-        if missing := [step for step in not_done_there(name, config) if step in steps]:
+        if missing := [step for step in not_done_there(name, config) if step in steps and not (name in old and step in ('sync', 'align'))]:
             logger.warning(f"But {' and '.join(missing)} of {probe_label(name)} is not done there")
+    if old:
+        logger.warning(f"The sync of {', '.join(map(probe_label, old))} there was {OLD_SYNC}. To repair it without a new sort, set "
+                       f"local_output to {config['remote_output'].parent} for one run, with --only sync align")
 
     jobs = plan([name for name in names if name not in there], steps)
     if not jobs and not there:

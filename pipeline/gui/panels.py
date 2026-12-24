@@ -277,7 +277,8 @@ def sync_result(page, probe, job) -> list:
     for name, pulses, off, wrong in seen.get('rows', []):
         rows += [tag('b', probe_label(name), style=colour(page.run, name)), tag('span', f'{pulses:,}'),
                  tag(f'span{".wrong" if wrong else ""}', off)]
-    return [tag('div.tally', *rows), note('How far every pulse of a probe lands from the same pulse on the ADC, once its clock is corrected.')]
+    return [tag('div.tally', *rows), note('How far every pulse of a probe lands from the same pulse on the ADC, once its clock is corrected.'),
+            *map(note, seen.get('notes', []))]
 
 def join_result(page, probe, job) -> list:
     seen = page.know('files', probe)
@@ -299,7 +300,7 @@ def align_result(page, probe, job) -> list:
         return []
     bars, limit = seen['bars'], seen['limit']
     wide = 2 * limit / len(bars)
-    drawn = [tag('i', style=f'--v:{count / max(bars):.3f}', title=f'{count:,} pulses, {between(i * wide - limit, wide)}')
+    drawn = [tag('i', style=f'--v:{count / max(*bars, 1):.3f}', title=f'{count:,} pulses, {between(i * wide - limit, wide)}')
              for i, count in enumerate(bars)]
     return [much(seen['off'], 'off at most', '.wrong' if seen['wrong'] else ''),
             tag('div', tag('div.hist', *drawn, role='img', aria_label=f'How far the pulses land from the ADC, at most {seen["off"]}'),

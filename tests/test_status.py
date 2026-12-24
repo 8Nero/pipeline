@@ -215,8 +215,10 @@ def test_the_other_kind_of_sort(finished, sessions):
     Once it is out of date, it does not get in the way any more."""
     assert pipe(write_config(finished, sessions, per_shank=True), '--probes', 'ProbeA') == 0
     (finished / 'local' / 'test' / 'ProbeA' / 'kilosort' / 'params.py').unlink()
+    before = {file: file.read_bytes() for file in finished.glob('local/test/ProbeA/adc_spike_times_*.npy')}
     assert pipe(write_config(finished, sessions[::-1]), '--only', 'join', '--probes', 'ProbeA') == 1
     assert pipe(write_config(finished, sessions[::-1], overwrite=True), '--probes', 'ProbeA', 'ADC') == 0
+    assert len(before) == 2 and all(file.read_bytes() == times for file, times in before.items())     # these are of the other recordings
     config = write_config(finished, sessions[::-1])
     assert states(config) == ALL_DONE
     assert pipe(config, '--probes', 'ProbeA', 'ADC') == 0

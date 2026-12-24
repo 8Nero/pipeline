@@ -9,7 +9,6 @@ import time
 from functools import cache, wraps
 from importlib import metadata
 
-import numpy as np
 from pathlib import Path
 from datetime import datetime
 from loguru import logger
@@ -87,14 +86,6 @@ def format_unit(value: float, unit: str) -> str:
     return f"{value:.2f} {unit}"
 
 
-def format_ttl(ttl: np.ndarray, mode: str = 'timestamp') -> str:
-    if mode == 'timestamp':
-        return f"[{ttl[0]:.3f}s → {ttl[-1]:.3f}s] ({len(ttl)} edges)"
-    elif mode == 'sample_number':
-        return f"[{ttl[0]} → {ttl[-1]}] ({len(ttl)} edges)"
-    else:
-        raise ValueError(f"Unknown mode: {mode}")
-
 def probe_label(name: str) -> str:
     """Shorten probe name for log display."""
     return 'ADC' if name == ADC else name
@@ -120,26 +111,6 @@ def log_rec(rec: si.BaseRecording):
         f"{rec.get_num_channels()} ch · {format_unit(rec.get_sampling_frequency(), 'Hz')} · "
         f"{n_samples} samples ({format_size(rec.get_total_memory_size())}) · ({format_duration(rec.get_total_duration())})"
     )
-
-def log_events(event_df):
-    """Log sync event summary from a DataFrame with 'timestamp' and 'state' columns."""
-    n = len(event_df)
-    ts = event_df['timestamp'].to_numpy()
-    s, e = ts[0], ts[-1]
-    logger.info(
-        f"  event: {n} edges ({format_duration(e - s)})"
-    )
-
-def log_residuals(residuals: np.ndarray):
-    """Log residual error statistics for a sync pair."""
-    abs_res = np.abs(residuals - np.median(residuals))
-    logger.info(
-        f"  residuals: median={format_duration(np.median(residuals))} · "
-        f"MAD={format_duration(np.median(abs_res))} · "
-        f"max={format_duration(np.max(abs_res))}"
-    )
-    if np.max(abs_res) > 0.01:
-        logger.warning(f"large residual: {format_duration(np.max(abs_res))}")
 
 @cache
 def versions() -> dict[str, str]:

@@ -10,37 +10,56 @@ RECORDED = [0, 1, 2, 3, 192, 193, 194, 195]                             # four c
 ADC = 'OneBox-ADC'
 
 
-def write_session(folder, probes=('ProbeA', 'ProbeB'), seconds=8.0, seed=0, silent=()):
+def write_session(folder, probes=('ProbeA', 'ProbeB'), seconds=8.0, seed=0, silent=(), edges=None, lost={}, stops={}, ppm={}, main=None):
     """Every stream starts at another moment, counts from another number and has a slightly wrong clock, as in a real recording.
-    Streams named in silent hear no pulses, as with a loose cable."""
+    Its first sample is at 20 ms for the second probe, and so on.
+        silent      streams that hear no pulses, as with a loose cable
+        edges       seconds at which the sync line changes, instead of a chirp
+        lost        {stream: numbers of the edges that it does not hear}
+        stops       {stream: second at which it ends}
+        ppm         {stream: how much too fast its clock is}
+        main        the stream that Open Ephys counts time with, or '' if it has not compared the clocks. Without it, its
+                    timestamps are the true time"""
     node = Path(folder) / 'Record Node 101'
     recording = node / 'experiment1' / 'recording1'
     recording.mkdir(parents=True)
     (node / 'settings.xml').write_text(_settings(probes))
 
     rng = np.random.default_rng(seed)
-    edges = np.cumsum(np.tile(CHIRP, int(seconds / sum(CHIRP)) + 2)) - 1.21 + .05 * rng.random()      # some streams miss the first edge
+    if edges is None:       # some streams miss the first one
+        edges = np.cumsum(np.tile(CHIRP, int(seconds / sum(CHIRP)) + 2)) - 1.21 + .05 * rng.random()
     high = np.arange(len(edges)) % 2 == 0
+    ppm = {name: 5 * i for i, name in enumerate([*probes, ADC])} | dict(ppm)
+    jumps = rng.uniform(-5e-4, 5e-4, len(edges) + 1)        # each time that Open Ephys compares the clocks
+
+    def timestamps(name, start, clock, samples):
+        if main == '':
+            return np.full(len(samples), -1.0)
+        moments = start + samples / clock
+        if main is None:
+            return 5 + moments
+        return 5 + moments * (1 + ppm[main] * 1e-6) + (jumps[np.searchsorted(edges, moments)] if name != main else 0)
 
     continuous, events = [], []
     for i, name in enumerate([*probes, ADC]):
         rate, channels = (30300.5, 12) if name == ADC else (30000.0, len(RECORDED))
-        start, first, clock = .02 * i, 1000 * (i + 1), rate * (1 + 5e-6 * i)
-        samples = int((seconds - start) * clock)
+        start, first, clock = .02 * i, 1000 * (i + 1), rate * (1 + ppm[name] * 1e-6)
+        samples = int((stops.get(name, seconds) - start) * clock)
         stream = f'OneBox-100.{name}'
 
         path = recording / 'continuous' / stream
         path.mkdir(parents=True)
         rng.integers(-40, 40, (samples, channels), dtype='int16').tofile(path / 'continuous.dat')
         np.save(path / 'sample_numbers.npy', first + np.arange(samples))
-        np.save(path / 'timestamps.npy', 5 + start + np.arange(samples) / clock)
+        np.save(path / 'timestamps.npy', timestamps(name, start, clock, np.arange(samples)))
 
-        heard = (edges > start) & (edges < seconds) & (name not in silent)
+        heard = (edges > start) & (edges < stops.get(name, seconds)) & (name not in silent)
+        heard[list(lost.get(name, []))] = False
         at = np.floor((edges[heard] - start) * clock).astype('int64')
         path = recording / 'events' / stream / 'TTL'
         path.mkdir(parents=True)
         np.save(path / 'sample_numbers.npy', first + at)
-        np.save(path / 'timestamps.npy', 5 + start + at / clock)
+        np.save(path / 'timestamps.npy', timestamps(name, start, clock, at))
         np.save(path / 'states.npy', np.where(high[heard], 1, -1).astype('int16'))
         np.save(path / 'full_words.npy', high[heard].astype('uint64'))
 

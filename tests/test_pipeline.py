@@ -16,13 +16,12 @@ from pipeline.utils import load_config
 
 
 def test_spikes_get_the_right_adc_time(full):
-    """ProbeA starts 40 ms before the ADC, in both recordings. So its spikes are 40 ms off in the first and 80 ms in the second.
-    In between, from the last pulse at 7.5 s to the next one at 8.5 s, the shift is only interpolated."""
+    """ProbeA starts 40 ms before the ADC, in both recordings. So its spikes are 40 ms off in the first and 80 ms in the second."""
     probe = full / 'local' / 'test' / 'ProbeA'
     spikes = np.load(probe / 'kilosort' / 'spike_times.npy') / 30000
     shift = np.load(probe / 'adc_spike_times.npy') - spikes
-    assert np.allclose(shift[spikes < 7.5], -0.04, atol=1e-4)
-    assert np.allclose(shift[spikes > 8.6], -0.08, atol=1e-4)
+    assert np.allclose(shift[spikes < 8], -0.04, atol=1e-4)
+    assert np.allclose(shift[spikes > 8.04], -0.08, atol=1e-4)
 
 
 def test_everything_is_copied(full):

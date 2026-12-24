@@ -3,6 +3,7 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 
+from ..status import OLD_SYNC
 from ..utils import ADC, STEPS, probe_label
 from . import configs
 from .draw import tag, text_field
@@ -121,6 +122,8 @@ def go(page) -> list:
         rest = [probe for probe in run.probes if any(job.state != 'done' for (_, name), job in run.jobs.items() if name == probe)]
         half = [probe for probe in rest if ('copy', probe) in run.jobs and run.jobs['copy', probe].state not in ('done', 'out of date', '')]
         where = f'But the copy of {names(half)} is not finished' if half else f'The files of {names(rest)} are on the server'
+        if any(job.why == OLD_SYNC for job in run.jobs.values()):
+            where += '. Their times are from an older version, see the README'
         shown += [news('Nothing left to do here', where) if rest else news('All done'),
                   tag('button.btn', 'Open folder', key='folder', on_click=page.open_folder)]
     elif run.stands == 'empty' and (gone := [session.name for session in run.sessions if session.missing]):

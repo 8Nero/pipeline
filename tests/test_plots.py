@@ -32,8 +32,8 @@ def synced(three, tmp_path_factory):
     folder, config = tmp_path_factory.mktemp('synced'), {'session_paths': three}
     probe, adc = load_probe('ProbeA', config), load_probe(ADC, config)
     np.save(folder / 'sync_map.npy', probe.sync_to(adc))
-    np.save(folder / 'periods_samples.npy', adc.build_global_references(mode='sample_number')[1])
-    np.save(folder / 'periods_timestamps.npy', adc.build_global_references(mode='timestamp')[1])
+    for file, periods in zip(('periods_samples.npy', 'periods_timestamps.npy'), adc.periods()):
+        np.save(folder / file, periods)
     return folder, [rec.get_total_samples() for rec in adc.recordings]
 
 
@@ -66,23 +66,24 @@ def test_every_pulse_belongs_to_its_recording(three, synced):
     assert np.array_equal(periods[:, 1], raw[:, 1]) and np.allclose(periods, raw, atol=1e-9)    # the same without any sync
     pieces = plots.by_recording(np.load(folder / 'sync_map.npy'), periods)
     probe, adc = load_probe('ProbeA', {'session_paths': three}), load_probe(ADC, {'session_paths': three})
-    assert [len(piece) for piece in pieces] == [min(len(a), len(b)) for a, b in zip(probe.events, adc.events)]
+    assert [len(piece) for piece in pieces] == [min(len(a), len(b)) for (a, _), (b, _) in zip(probe.pulses, adc.pulses)]
 
 def test_drift_is_the_one_of_the_pipeline(three, synced):
     folder, lengths = synced
     config = {'session_paths': three}
     drift = plots.drift(np.load(folder / 'sync_map.npy'), plots.periods(folder, lengths))
-    _, maps = plot_sync_drift(load_probe('ProbeA', config), load_probe(ADC, config), dpi=20)
-    for mine, theirs in zip(drift, maps, strict=True):
-        off = (theirs[:, 0] - theirs[:, 1]) * 1e3
-        assert np.allclose(mine[:, 1], off - np.median(off), atol=1e-6)
+    figure, _ = plot_sync_drift(load_probe('ProbeA', config), load_probe(ADC, config), dpi=20)
+    assert len(drift) == 3
+    for mine, axes in zip(drift, figure.axes):
+        assert np.allclose(mine[:, 1], axes.lines[0].get_ydata()) and plots.largest([mine]) < .1        # the steady part is off
 
 def test_a_miss_is_what_it_says():
-    adc = np.cumsum([0, .5, .4, .3, .5, .4, .3, .5, .4, .3])
+    adc = np.cumsum([.1, .5, .4, .3, .5, .4, .3, .5, .4, .3])
     pulses = np.column_stack([adc * (1 + 20e-6), adc])      # 20 ppm faster is no miss
+    pulses = np.vstack([[0, 0], pulses, [4, 4]])            # the first and the last sample are no pulses
     periods = np.array([[0, 0, 2.0], [1, 2.0, 4.0]])
     assert plots.largest(plots.misses(pulses, periods)) < 1e-6
-    pulses[2, 1] -= 50e-6                                    # the ADC hears one pulse 50 µs early, so the probe is late
+    pulses[3, 1] -= 50e-6                                    # the ADC hears one pulse 50 µs early, so the probe is late
     missed = plots.misses(pulses, periods)
     assert missed[0][1] == pytest.approx([adc[2] - 50e-6, 50], abs=1e-3)
     assert plots.largest(missed) == pytest.approx(50, abs=1e-3)
@@ -99,7 +100,8 @@ def test_no_miss_across_the_border_of_two_recordings(synced):
 
 def test_recordings_with_few_pulses():
     periods = np.array([[0, 0, 1.0], [0, 1.0, 2.0], [1, 2.0, 3.0], [2, 3.0, 4.0]])
-    pulses = np.array([[.1, .1], [2.1, 2.1], [2.2, 2.2], [3.1, 3.1], [3.2, 3.2], [3.3, 3.3]])
+    ends = [0, .999, 1, 1.999, 2, 2.999, 3, 3.999]          # of the recordings
+    pulses = np.repeat(np.sort([.1, 2.1, 2.2, 3.1, 3.2, 3.3, *ends]), 2).reshape(-1, 2)
     missed = plots.misses(pulses, periods)
     assert [len(piece) for piece in missed] == [0, 0, 0, 1]
     assert [len(piece) for piece in plots.drift(pulses, periods)] == [1, 0, 2, 3]
@@ -205,10 +207,10 @@ def test_the_raw_files_give_what_the_pipeline_reads(three):
     recordings = [found.recording for _, found in plots.raw_recordings(three)]
     for name in ('ProbeA', ADC):
         probe = load_probe(name, {'session_paths': three})
-        for folder, events, start in zip(recordings, probe.events, probe.intervals['timestamp'], strict=True):
+        for folder, (at, up), seconds, length in zip(recordings, probe.pulses, probe.seconds, probe.lengths, strict=True):
             times, high = plots.raw_pulses(folder, name)
-            assert np.array_equal(times, events['timestamp'].to_numpy() - start[0])
-            assert np.array_equal(high, events['state'].to_numpy() == 1)
+            assert np.allclose(times, at * (seconds / length if name == ADC else 1 / probe.fs), rtol=0, atol=1e-9)
+            assert np.array_equal(high, up)
 
 def test_the_inputs_of_the_adc(three):
     folder, rec = plots.raw_recordings(three)[1][1].recording, read_recording(three[0], ADC)
@@ -260,7 +262,7 @@ def test_sizes(tmp_path):
     (tmp_path / 'a/b/c').write_bytes(bytes(1000))
     (tmp_path / 'd').write_bytes(bytes(2000))
     assert list(plots.sizes(tmp_path).items()) == [('d', 2000), ('a', 1000)]
-    assert plots.free(tmp_path / 'not/there/yet') == shutil.disk_usage(tmp_path).free
+    assert plots.free(tmp_path / 'not/there/yet') == pytest.approx(shutil.disk_usage(tmp_path).free, rel=.2)       # others write too
     assert plots.sizes(tmp_path / 'not') == {}
 
 def test_no_file_stays_open(tmp_path, three, synced, full):

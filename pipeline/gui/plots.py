@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..probe import Stream, streams_in
+from ..probe import Stream, drift_of, edges_in, pulses_in, streams_in, true_length
 from ..utils import ADC, files_in
 
 
@@ -62,9 +62,9 @@ def periods(adc_folder: Path, lengths: list[int]) -> np.ndarray:
     samples, times = np.load(adc_folder / 'periods_samples.npy'), np.load(adc_folder / 'periods_timestamps.npy')
     return np.column_stack([np.searchsorted(np.cumsum(lengths), samples.mean(axis=1)), times])
 
-def by_recording(pulses: np.ndarray, periods: np.ndarray) -> list[np.ndarray]:
-    """The rows of a sync map, or anything else with ADC times in its last column, for each recording."""
-    return np.split(pulses, np.searchsorted(pulses[:, -1], periods[1:, 1]))
+def by_recording(sync_map: np.ndarray, periods: np.ndarray) -> list[np.ndarray]:
+    """The pulses in a sync map, for each recording."""
+    return pulses_in(sync_map, periods[:, 1:])
 
 def by_session(draw, pieces: list[np.ndarray], periods: np.ndarray, up: tuple) -> list[str]:
     """One path for each session, drawn with line or dots. A session can hold several recordings."""
@@ -80,11 +80,7 @@ def by_session(draw, pieces: list[np.ndarray], periods: np.ndarray, up: tuple) -
 
 def drift(sync_map: np.ndarray, periods: np.ndarray) -> list[np.ndarray]:
     """How far the clock of a probe runs away from the ADC, as in sync_drift.png: seconds and ms, for each recording."""
-    pieces = []
-    for probe, adc in (pulses.T for pulses in by_recording(sync_map, periods)):
-        off = (probe - adc) * 1e3
-        pieces.append(np.column_stack([adc, off - np.median(off)]) if len(off) else np.empty((0, 2)))
-    return pieces
+    return [np.column_stack([pulses[:, 1], drift_of(pulses)[0]]) for pulses in by_recording(sync_map, periods)]
 
 def misses(sync_map: np.ndarray, periods: np.ndarray) -> list[np.ndarray]:
     """How far every pulse lands from the straight line between its two neighbours: seconds and µs, for each recording.
@@ -256,28 +252,23 @@ def stream(recording: Path, name: str) -> Stream | None:
     """A probe, or the ADC, in the folder of one recording. None if it is not in there."""
     return next((stream for stream in streams_in(str(recording.parents[2])).get(name, []) if stream.recording == recording), None)
 
-def piece_of(file: Path, start: int, stop: int) -> np.ndarray:
-    """A few numbers from a long .npy file, without reading the rest. Below 0 counts from the end, as in a list."""
-    with open(file, 'rb') as f:
-        version = np.lib.format.read_magic(f)
-        (length,), _, dtype = (np.lib.format.read_array_header_1_0 if version == (1, 0) else np.lib.format.read_array_header_2_0)(f)
-        start, stop, _ = slice(start, stop).indices(length)
-        f.seek(start * dtype.itemsize, 1)
-        return np.fromfile(f, dtype, max(stop - start, 0))
+def seconds_of(found: Stream) -> float:
+    """How long a recording is, in the seconds of the sync map: those of Open Ephys for the ADC, samples for a probe."""
+    if found.folder.name.split('.')[-1] != ADC:
+        return found.samples / found.fs
+    return true_length(*first_and_last(found.folder, found.samples), found.samples, found.fs)
 
 @cache
 def first_and_last(stream_folder: Path, samples: int) -> tuple[float, float]:
     """The times of the first and the last sample. samples: a recording that has grown is read again."""
-    file = stream_folder / 'timestamps.npy'
-    return float(piece_of(file, 0, 1)[0]), float(piece_of(file, samples - 1, samples)[0])
+    times = np.lib.format.open_memmap(stream_folder / 'timestamps.npy', mode='r')
+    return float(times[:samples][0]), float(times[samples - 1])     # an empty recording gives an IndexError
 
 def raw_periods(sessions: list, name: str = ADC) -> np.ndarray:
-    """The same as periods(), for a probe too and before any sync. Reads only the first and the last time of each recording."""
-    rows, offset, step = [], 0.0, None
+    """The same as periods(), before any sync. For a probe, in seconds of its samples."""
+    rows, offset = [], 0.0
     for number, found in raw_recordings(sessions, name):
-        step = step or 1 / found.fs
-        first, last = first_and_last(found.folder, found.samples)
-        length = last - first + step
+        length = seconds_of(found)
         rows.append((number, offset, offset + length))
         offset += length
     return np.array(rows, float).reshape(-1, 3)
@@ -291,11 +282,8 @@ def raw_place(sessions: list, moment: float) -> tuple[Path, float]:
 def raw_pulses(recording: Path, name: str) -> tuple[np.ndarray, np.ndarray]:
     """All sync pulses of a probe or the ADC in one recording: seconds since its start, and whether the line goes up."""
     found = stream(recording, name)
-    folder = next((recording / 'events' / found.folder.name).glob('TTL*'), None)
-    if folder is None:
-        return np.empty(0), np.empty(0, bool)
-    times = np.load(folder / 'timestamps.npy') - first_and_last(found.folder, found.samples)[0]
-    return times, np.load(folder / 'states.npy') > 0
+    at, up = edges_in(found)
+    return at * (seconds_of(found) / found.samples), up
 
 def on_adc(times: np.ndarray, pulses: np.ndarray, missed: np.ndarray) -> np.ndarray:
     """Joined times of a probe as times of the ADC, but every pulse where its neighbours put it, or all of them would be
@@ -331,14 +319,12 @@ def raw_inputs(recording: Path, start: float, stop: float, name: str = ADC) -> t
     """All inputs of the ADC between two moments, in seconds since the start of the recording. Returns the seconds and the
     volts, with a column for each input."""
     found = stream(recording, name)
-    file, count = found.folder / 'timestamps.npy', found.in_file
-    zero, end = first_and_last(found.folder, found.samples)
-    rate = (found.samples - 1) / (end - zero)
+    count, rate = found.in_file, found.samples / seconds_of(found)
     first, last = max(int(start * rate) - 1, 0), min(int(stop * rate) + 3, found.samples)
     traces = np.fromfile(found.folder / 'continuous.dat', 'int16', max(last - first, 0) * count, offset=first * count * 2)
     traces = traces.reshape(-1, count)[:, :len(found.channels)]
     volts = traces * np.array([channel['bit_volts'] for channel in found.channels], 'float32')
-    return piece_of(file, first, last)[:len(volts)] - zero, volts
+    return (first + np.arange(len(volts))) / rate, volts
 
 def signals(seconds: np.ndarray, volts: np.ndarray, across: tuple, most: int = 400, least: float = 1.0) -> list[str]:
     """One path for each input. An input that moves by less than 1 V stays small, or noise would look like a signal."""

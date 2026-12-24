@@ -124,7 +124,7 @@ This only looks, so it also works while the pipeline runs.
 | Word | Meaning |
 | --- | --- |
 | `done` | the results are there and fit the config |
-| `out of date` | the recordings, a setting or a file has changed since then |
+| `out of date` | the recordings, a setting or a file has changed since then, or an older version made it |
 | `failed` | the reason is below the table |
 | `stopped` | by Ctrl+C, a crash or a power cut |
 | `removed` | it was done, but the files are gone |
@@ -157,6 +157,28 @@ pipe /path/to/config.yaml --probes ProbeB         # workstation 2
 A probe that is finished on the server is left alone, also if you delete it on this computer. To do it again here, use `--probes` and `overwrite: True`. If two workstations have sorted the same probe, the second copy stops and says so.
 
 A sort on the server is never lost: if a new one takes its place, the old one goes to `<probe>/old_sorts/` there, with your work in phy. Delete it when you do not need it any more. Only `copy_mode: 'prompt'` does not do this, because it asks you about each file.
+
+### Results From Before December 2026
+
+Earlier versions gave wrong `adc_spike_times.npy` in three cases:
+
+- With the ADC as main clock in Open Ephys, the times were too early, by about 0.3 s per hour. With a probe as main clock, those of the other probes could be off by up to about 0.05 s per hour. This added up over the recordings.
+- After a lost sync pulse, they could be wrong by seconds until the end of the recording.
+- If a probe stopped before the ADC, the spikes next to the border to the next recording could be wrong by up to as long as the probe was missing.
+
+The spikes themselves are right, so no new sort is needed. `--status` and the page show all old results as `out of date`. First update every workstation, because an older version would copy the old times again. Then run them again:
+
+```bash
+pipe /path/to/config.yaml --only sync align copy
+```
+
+This needs the recordings, so a probe that was deleted from them stays `out of date`. The log says how far the spikes have moved. Results that are only on the server are left alone. To repair them there, set `local_output` to the same folder as `remote_output` for this one run, and leave out `copy`:
+
+```bash
+pipe /path/to/config.yaml --only sync align
+```
+
+The `sync_map.npy` of the ADC is new as well, so convert camera pulses and other signals again. With `copy_mode: 'skip-all'`, the old files stay on the server.
 
 ### Configuration
 
@@ -202,7 +224,7 @@ The following tree shows the main outputs from a typical run; SpikeInterface and
 │   │   └── si_folder.json          # SpikeInterface metadata
 │   ├── eeg.dat                     # Decimated EEG (if target_fs is set)
 │   ├── probe_geometry.png          # Probe geometry plot
-│   ├── sync_map.npy                # [N × 2] array of [probe_time_s, adc_time_s] pairs
+│   ├── sync_map.npy                # [N × 2] array of [probe_time_s, adc_time_s] pairs, see below
 │   ├── sync_drift.png              # Clock drift visualization
 │   ├── adc_spike_times.npy         # Spike times interpolated to the ADC time base
 │   ├── kilosort/                   # Kilosort4 outputs
@@ -213,12 +235,25 @@ The following tree shows the main outputs from a typical run; SpikeInterface and
     ├── concat/
     │   ├── traces_cached_seg0.raw  # Concatenated ADC binary data
     │   └── si_folder.json          # SpikeInterface metadata
-    ├── sync_map.npy                # Global ADC sample indices → timestamps (s)
+    ├── sync_map.npy                # [N × 2] array of [adc_sample, adc_time_s] pairs, see below
     ├── periods_samples.npy         # Global session start/end sample indices
     └── periods_timestamps.npy      # Global session start/end timestamps (s)
 ```
 
 With `per_shank: True`, each shank is sorted on its own. Kilosort4 results are stored in `kilosort/shank_<id>/`, and interpolated spike times are written to `adc_spike_times_<id>.npy`. If one shank cannot be sorted, the others are kept. To go on without it, run `pipe /path/to/config.yaml --only align copy`.
+
+### Times
+
+All times are seconds since the ADC started in the first recording, with all recordings joined. They follow the main clock of Open Ephys. Between two rows of a `sync_map.npy`, time is a straight line. So this gives the time of any sample of the ADC, for example of a camera pulse:
+
+```python
+samples, times = np.load('OneBox-ADC/sync_map.npy').T
+camera_times = np.interp(camera_samples, samples, times)       # samples of the joined ADC, not those of Open Ephys
+```
+
+- `sync` counts samples. It does not use the timestamps of Open Ephys for single pulses, because they jump by up to some milliseconds. So spikes and ADC fit together, whichever stream is the main clock.
+- It finds out which pulse of the probe is which one of the ADC. A pulse that only one of them has heard is left out, and changes nothing for the others. If the pulses do not fit together, `sync` stops and says so.
+- If a probe stops before the ADC or the other way round, the next recording still starts at the right time. Spikes from a time when the ADC did not record get the time of its nearest sample. Only before the first and after the last recording, their time goes on.
 
 ## Running on Quest
 

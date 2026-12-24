@@ -191,18 +191,19 @@ def test_which_recordings_are_new(sessions):
 ])
 def test_one_damaged_file_does_not_hide_the_rest(finished, file, step, state, shows):
     damaged = finished / 'local' / 'test' / 'ProbeA' / file
-    damaged.write_bytes(b'\xff\xfe\n\xff\t\xff\n')
-    run = seen(finished)
-    assert run.jobs[step, 'ProbeA'].state in (state, 'out of date') and run.jobs[step, 'ProbeA'].shows == shows
-    assert states(run, 'ProbeB') == ALL_DONE
-    for ask in ('sync', 'sort', 'align'):
-        assert 'ProbeB' in look.strips(run, ask)['rows']
+    for content in (b'\xff\xfe\n\xff\t\xff\n', b''):
+        damaged.write_bytes(content)
+        run = seen(finished)
+        assert run.jobs[step, 'ProbeA'].state in (state, 'out of date')
+        assert run.jobs[step, 'ProbeA'].shows == shows or not content
+        assert states(run, 'ProbeB') == ALL_DONE
+        for ask in ('sync', 'sort', 'align'):
+            assert 'ProbeB' in look.strips(run, ask)['rows']
 
 
 def test_a_sync_that_cannot_be_right(finished, monkeypatch):
     file = finished / 'local' / 'test' / 'ProbeA' / 'sync_map.npy'
     good = np.load(file)
-    second = good[:, 1] > seen(finished).sessions[1].start
 
     def problem(sync_map):
         np.save(file, sync_map)
@@ -213,20 +214,22 @@ def test_a_sync_that_cannot_be_right(finished, monkeypatch):
     lost = good.copy()
     lost[20:, 0] = np.r_[good[21:, 0], good[-1, 0] + .3]
     assert 'some must be missing' in problem(lost)
-    chirp = good.copy()
-    chirp[second, 0] += 3.77
-    assert 'paired with those of the ADC about 4 s away' in problem(chirp)
     monkeypatch.setattr(look, 'SILENT', 2)
-    assert 'stop 3 s before those of the ADC' in problem(good[good[:, 1] < good[-1, 1] - 3])
+    early = (good[:, 1] < good[-1, 1] - 3)
+    np.save(file, good[early])      # it stopped, so there is nothing wrong with its pulses
+    assert not seen(finished).problems and look.sync(seen(finished))['notes'] == ['ProbeA stops 3 s before the ADC in 1.']      # the short name of the page
+    early[-2:] = True               # it went on, and the last sample of it and of the ADC are no pulses
+    assert 'pulses of a recording stop 3 s before those of the ADC' in problem(good[early])
 
     monkeypatch.setattr(look, 'QUIET', 2)
     adc = finished / 'local' / 'test' / ADC / 'sync_map.npy'        # its cable is loose, so the map of every probe ends there
     whole = np.load(adc)
     np.save(adc, whole[whole[:, 1] < whole[-1, 1] - 3])
-    np.save(file, good[good[:, 1] < good[-1, 1] - 3])
+    np.save(file, good[early])
     assert [what[1] for what in seen(finished).problems][0] == 'ProbeA' and 'before it ends' in seen(finished).problems[0][2]
 
     np.save(adc, whole)
+    good[-1] += 5       # the ADC stopped first, which is no fault either
     np.save(file, good)
     assert not seen(finished).problems
 

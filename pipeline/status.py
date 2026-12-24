@@ -29,6 +29,7 @@ from .utils import (ADC, STEPS, columns, files_in, format_duration, has_step, pa
 BEAT = 5                    # seconds between two signs of life of a running job
 SILENT = 60                 # seconds without one until it counts as stopped
 ONLY_THERE = "is only on the server, and the copy would replace it"
+OLD_SYNC = "made with an older version, which can be seconds off"
 KEPT = ('join', 'sort')     # take long, so they are not done again as long as nothing has changed
 SETTINGS = {'join': ['target_fs'], 'sort': ['per_shank'], 'align': ['per_shank'], 'copy': ['copy_joined']}
 
@@ -180,6 +181,8 @@ def check_inputs(step: str, name: str, config: dict) -> None:
     for need in STEPS[step] if step != 'copy' else []:
         if why := other_recordings(need, name, config):
             raise ValueError(f"The {need} does not fit the config: it was {why}. Run {need} again first")
+    if step == 'align' and (why := old_sync(name, config)):
+        raise ValueError(f"The sync was {why}. Run sync again first")
     if step == 'sort' and not has_results('join', name, config):
         raise FileNotFoundError(f"No joined recording in {config['local_output'] / name / 'concat'}")
 
@@ -275,7 +278,8 @@ def where(name: str, config: dict) -> dict:
 def is_elsewhere(name: str, config: dict) -> bool:
     """Whether a probe is sorted, but only on the server: by another workstation, or it was deleted here after the copy."""
     steps = ['sort'] if has_step(name, 'sort') else ['sync', 'join']
-    return where(name, config) is not config and all(state(step, name, on_server(config))[0] == 'done' for step in steps)
+    return where(name, config) is not config and all(word == 'done' or why == OLD_SYNC for word, why in
+                                                     (state(step, name, on_server(config)) for step in steps))
 
 def not_done_there(name: str, config: dict) -> list[str]:
     """The steps of such a probe that are not done on the server. With copy_joined: False, the joined file is not there."""
@@ -371,8 +375,21 @@ def other_eeg(name: str, config: dict) -> str:
         return f"eeg.dat does not have the rate {config['target_fs']}"
     return ''
 
+def old_sync(name: str, config: dict) -> str:
+    """Says so if a sync map is from before the samples were counted. It begins with the first pulse and not with the first sample,
+    or with a jump of the timestamps."""
+    file = config['local_output'] / name / 'sync_map.npy'
+    try:
+        first, second = np.load(file, mmap_mode='r')[:2]
+        probe, adc = second - first
+        return OLD_SYNC if first[0] != 0 or name != ADC and abs(adc - probe) > probe / 10 else ''
+    except (OSError, ValueError, EOFError, LookupError):        # damaged. Whoever needs it will say so
+        return ''
+
 def other_spikes(name: str, config: dict) -> str:
     """Says so if the ADC times do not belong to the spikes and the sync map that are there now."""
+    if why := old_sync(name, config):
+        return why
     sync_map_file = config['local_output'] / name / 'sync_map.npy'
     for results_dir, adc_file in sort_results(name, config).items():
         if is_sorted(results_dir) and sync_map_file.exists() and not _fits(adc_file, results_dir, sync_map_file):
@@ -428,7 +445,7 @@ def state(step: str, name: str, config: dict) -> tuple[str, str]:
     there = has_results(step, name, config)
     why = '' if step == 'copy' else other_recordings(step, name, config)
     if there and not why:
-        why = {'join': other_eeg, 'align': other_spikes, 'copy': not_copied}.get(step, lambda *_: '')(name, config)
+        why = {'sync': old_sync, 'join': other_eeg, 'align': other_spikes, 'copy': not_copied}.get(step, lambda *_: '')(name, config)
 
     if record.get('state') in ('failed', 'stopped') and not (step in KEPT and there and not why):
         return record['state'], record.get('error') or started(record)

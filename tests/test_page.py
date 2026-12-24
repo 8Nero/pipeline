@@ -14,6 +14,7 @@ from contextlib import suppress
 from http.client import HTTPConnection
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 from nicegui.events import GenericEventArguments, handle_event
@@ -434,6 +435,10 @@ def test_what_is_only_on_the_server_stays_as_it_is(finished, sessions, monkeypat
         shutil.rmtree(finished / 'local' / 'test')
         write_config(finished, sessions, target_fs=2500.0)
         await window.see('Nothing left to do here The files of ProbeA, ProbeB are on the server')
+
+        file = finished / 'remote' / 'test' / 'ProbeA' / 'sync_map.npy'      # as an older version made it
+        np.save(file, np.load(file)[1:])
+        await window.see('on the server. Their times are from an older version, see the README')
     on_page(finished, steps)
 
 
