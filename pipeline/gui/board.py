@@ -1,0 +1,356 @@
+"""The upper part of the page: the title with the list of sessions, start and stop, and the board."""
+import re
+from datetime import datetime, timedelta
+from pathlib import Path, PureWindowsPath
+
+from ..status import OLD_SYNC
+from ..utils import ADC, STEPS, probe_label
+from . import configs
+from .draw import tag, text_field
+from .look import GONE
+
+DOING = {'sort': 'Sorting', 'join': 'Joining', 'copy': 'Copying', 'align': 'Aligning', 'sync': 'Syncing'}
+
+
+# ── Small things ──────────────────────────────────────────────
+
+def icon(path: str):
+    return tag('svg', tag('path', d=path), viewBox='0 0 16 16', aria_hidden='true')
+
+TICK, CLOSE = 'M2.5 8.5 6.5 12.5 13.5 4', 'M3 3 13 13M13 3 3 13'
+LEFT, RIGHT, DOWN = 'M10.5 2.5 5 8l5.5 5.5', 'M5.5 2.5 11 8l-5.5 5.5', 'M2.5 5.5 8 11l5.5-5.5'
+UNDO = 'M5.6 2.6 2.4 5.8 5.6 9M2.6 5.8h6.6a3.9 3.9 0 0 1 0 7.8H5.4'
+REDO = 'M10.4 2.6l3.2 3.2L10.4 9M13.4 5.8H6.8a3.9 3.9 0 0 0 0 7.8h3.8'
+
+def paths(*drawn):
+    """A plot that fills its place: 1000 wide, 100 high. Each part is (class, path)."""
+    return tag('svg', *[tag(f'path.{kind}' if kind else 'path', d=path) for kind, path in drawn if path],
+               viewBox='0 0 1000 100', preserveAspectRatio='none', aria_hidden='true')
+
+def duration(minutes: float) -> str:
+    """20 s, 48 min, 8 h 25 min"""
+    if minutes < 1:
+        return f'{max(1, round(minutes * 60))} s'
+    hours, rest = divmod(round(minutes), 60)
+    return ' '.join([f'{hours} h'] * bool(hours) + [f'{rest} min'] * bool(rest))
+
+def about(minutes: float) -> str:
+    return duration(minutes if minutes < 20 else round(minutes / 5) * 5)
+
+def brief(minutes: float) -> str:
+    """At most one number, for the headers."""
+    return duration(minutes) if minutes < 100 else f'{round(minutes / 30) / 2:g} h'
+
+def clock(minutes: float) -> str:
+    """The time of day so many minutes from now, with the day if that is not clear."""
+    return f'{datetime.now() + timedelta(minutes=minutes):{"%H:%M" if minutes < 20 * 60 else "%a %H:%M"}}'
+
+def day(date: str) -> str:
+    """18 Nov, from 2026-11-18"""
+    try:
+        then = datetime.fromisoformat(date)
+        return f'{then.day} {then:%b}' + (f' {then.year}' if then.year != datetime.now().year else '')
+    except ValueError:
+        return date
+
+def plain(why: str) -> str:
+    """A reason without the names that Python gives its errors, and without the place of the log."""
+    return re.sub(r' \(see .*\)$|\b\w+(\.\w+)*(Error|Exception): ', '', why)
+
+def colour(run, probe: str) -> str:
+    """Every probe has a colour of its own, everywhere on the page."""
+    if probe == ADC:
+        return '--p:var(--ADC)'
+    letter = probe[-1:] if re.fullmatch(r'Probe[A-D]', probe) else 'ABCD'[run.probes.index(probe):][:1] if probe in run.probes else ''
+    return f'--p:var(--{letter or "ink"})'
+
+
+# ── The top ───────────────────────────────────────────────────
+
+def top(page):
+    run = page.run
+    return tag('header.top',
+               tag('h1', tag('button', run.name if run else page.path.stem if page.path else 'New session', icon(DOWN), on_click=page.open_list,
+                             aria_expanded=str(page.listing).lower())),
+               tag('div.back',
+                   tag('button', icon(UNDO), on_click=page.undo, disabled=not page.past, aria_label='Undo', title='Undo'),
+                   tag('button', icon(REDO), on_click=page.redo, disabled=not page.future, aria_label='Redo', title='Redo'), key='back')
+               if run and not run.locked and (page.past or page.future) else None,
+               tag('div.go', *(go(page) if run or page.busy else []), key='go'),
+               sessions(page) if page.listing else None)
+
+def news(big: str, small: str = '', **more):
+    return tag('button.news' if more else 'p.news', tag('b', big), tag('small', small), key='news', **more)
+
+def go(page) -> list:
+    """How the run stands, and the one thing to do about it."""
+    run, shown = page.run, []
+    if page.busy or page.path in page.starting:
+        return [news((page.busy or 'Starting') + ' …')]
+    if page.asks and page.asks[0] == 'replace':
+        probes = [probe for _, probe in page.asks[1]]
+        there = [probe for probe in probes if probe in run.only_there]
+        which = 'It' if there == probes else f'The one of {names(there)}'
+        why = f'{which} is only on the server, maybe from another computer' if there else 'It was made from other recordings'
+        kept = 'The server keeps it in the folder old_sorts' if there == probes else 'Your work in phy goes too'
+        return [news(f'Replace the sort of {names(probes)}?', f'{why}. {kept}'),
+                tag('button.btn', 'Replace', key='replace', disabled=not page.ripe, on_click=lambda _: page.start(again=page.asks[1])),
+                tag('button.btn.first-choice', 'Keep both', key='both', disabled=not page.ripe, on_click=page.keep_both),
+                tag('button.x', icon(CLOSE), key='no', on_click=lambda _: page.ask(None), aria_label='Cancel', title='Cancel')]
+    if run.problems:
+        many = len(run.problems)
+        shown.append(tag('button.need', f'{many} problem{"s" if many > 1 else ""}', on_click=page.next_problem,
+                         title='. '.join(plain(why) for _, _, why in run.problems)))
+    other = page.other_run()
+    if other and run.stands not in ('running', 'waiting'):
+        shown.append(news(f'{other["name"]} is running', f'since {other["since"][11:16]}', on_click=page.open_other,
+                          title=f'Show {other["name"]}'))
+    after = ' next' if other else ''
+
+    if run.stands == 'running':
+        now = next((job for step in DOING for job in run.jobs.items() if job[0][0] == step and job[1].state == 'running'), None)
+        says = f'{DOING[now[0][0]]} {probe_label(now[0][1])}' if now else 'Starting'
+        ends = f'all done about {clock(run.minutes)}' if run.minutes is not None else f'since {run.place["since"][11:16]}'
+        loses = f' loses {duration(run.loses)}' if run.loses >= 1 else None
+        shown += [news(says, ends), tag('button.btn', 'Stop', loses and tag('i', loses), key='go', on_click=page.stop)]
+    elif run.stands == 'waiting':
+        shown += [news('Next' if run.ahead else 'Starting', f'after {", ".join(run.ahead)}' if run.ahead else ''),
+                  tag('button.btn', 'Cancel', key='go', on_click=page.stop)]
+    elif bad := bad_recording(run):
+        shown.append(news(f'{bad.name} cannot be used', bad.missing))
+    elif run.stands == 'done':
+        rest = [probe for probe in run.probes if any(job.state != 'done' for (_, name), job in run.jobs.items() if name == probe)]
+        half = [probe for probe in rest if ('copy', probe) in run.jobs and run.jobs['copy', probe].state not in ('done', 'out of date', '')]
+        where = f'But the copy of {names(half)} is not finished' if half else f'The files of {names(rest)} are on the server'
+        if any(job.why == OLD_SYNC for job in run.jobs.values()):
+            where += '. Their times are from an older version, see the README'
+        shown += [news('Nothing left to do here', where) if rest else news('All done'),
+                  tag('button.btn', 'Open folder', key='folder', on_click=page.open_folder)]
+    elif run.stands == 'empty' and (gone := [session.name for session in run.sessions if session.missing]):
+        shown.append(news(f'{", ".join(gone) if len(gone) < len(run.sessions) else "The recordings"} cannot be found',
+                          f'Connect the server{", or leave it out" if len(gone) < len(run.sessions) else ""}'))
+    elif run.stands != 'empty':
+        if run.stands == 'broken off':
+            shown.append(news('Broken off', f'the computer or the program stopped, {run.place["since"][5:16]}'))
+        elif run.place.get('state') == 'failed' and not any(
+                run.place['why'].startswith(f'{probe_label(probe)} {step}: ')
+                for (step, probe), job in run.jobs.items() if job.state in ('failed', 'done')):     # no cell shows it, and it still holds
+            shown.append(news('The last run failed', plain(run.place['why']).partition('\n')[0].rstrip(':')))
+        word = 'Start' if run.stands == 'ready' else 'Continue'
+        time = f' about {about(run.minutes)}' if run.minutes else None
+        shown.append(tag('button.btn.first-choice', word + after, time and tag('i', time), key='go', on_click=page.start))
+    return shown
+
+def names(probes: list[str]) -> str:
+    return ', '.join(map(probe_label, probes))
+
+def bad_recording(run):
+    """A recording that is there but cannot be read. Not if the results were made from it, then it does not matter any more."""
+    known = {name for job in run.jobs.values() for name, _ in job.record.get('recordings') or []}
+    if run.stands == 'done' and not known:      # from before there were status files
+        return None
+    return next((one for one in run.sessions if one.missing not in ('', GONE) and PureWindowsPath(one.path).name not in known), None)
+
+def sessions(page):
+    """The list of sessions. Every one is drawn as a tiny board."""
+    def one(run):
+        here = run.path == page.path
+        paths = run.config.get('session_paths')
+        when = ', '.join(filter(None, [day(configs.day_of(paths[0])) if paths else '',
+                                       run.stands if run.stands in ('running', 'waiting', 'broken off', 'failed') else '']))
+        locked = page.run is None or page.run.locked
+        fields = tag('div.fields', tag('label', 'Name', text_field(run.name, page.rename, disabled=locked)),
+                     tag('button.place', run.path.name, on_click=lambda _: page.open_path(run.path), title=f'Open {run.path}'))
+        return tag(f'div.ses{".cur" if here else ""}',
+                   tag('button', tag('span', run.name), tag('small', when), mini(run), on_click=lambda _: page.show(run.path),
+                       aria_current=str(here).lower()),
+                   fields if here else None, key=str(run.path))
+    return tag('div.runs', *([one(run) for run in page.runs] if page.runs is not None else [tag('p.note', 'Reading …')]),
+               tag('div.ses', tag('button', tag('span', '+ New session'), on_click=lambda _: page.show(None)), key='new'),
+               tag('label.f', tag('span', 'Folder'), text_field(Path.cwd(), page.set_folder, title='Where the config files are')), key='list')
+
+def new_session(page):
+    """Recordings that are in no config yet, by day. One click makes a session of them."""
+    first = page.runs is not None and not any(run.config for run in page.runs)      # there is no config that can be read
+    fields = [tag('label.f', tag('span', 'Recordings'), text_field(page.raw, page.set_raw, placeholder='folder with the sessions'))]
+    if first:
+        fields += [tag('label.f', tag('span', words), text_field(page.first[key], lambda text, key=key: page.set_first(key, text),
+                                                                 placeholder=more))
+                   for words, key, more in (('Results', 'local_output', 'folder on this computer'),
+                                            ('Copy to', 'remote_output', 'folder on the server, or nothing'))]
+    ready = not first or page.first['local_output']
+    days = [tag('button.day', tag('b', day(date)), tag('span', *[tag('i', one.name, tag('small', length(one))) for one in found]),
+                tag('b', '+'), key=date, disabled=not ready, on_click=lambda _, found=found: page.make([one.path for one in found]))
+            for date, found in page.fresh or []]
+    says = '' if page.fresh is None or not page.raw else 'New recordings' if days else page.away or 'No new recordings'
+    hint = tag('p.note', 'Give a folder for the results first.') if days and not ready else None
+    return tag('section.board', tag('div.start', *fields, tag('h2', says) if says else None, hint, *days))
+
+def length(session) -> str:
+    return ' ' + (duration(session.seconds / 60) if session.seconds else 'not readable')
+
+def mini(run):
+    """The board again, one small square for each cell."""
+    drawn, width, height = [], 12.5, 8.5
+    for y, probe in enumerate(run.probes):
+        for x, step in enumerate(STEPS):
+            job, look = run.jobs.get((step, probe)), None
+            if job:
+                look, _ = looks(job, step)
+            if look:
+                left, up = x * width, y * height
+                shape = f'M{left + .9} {up + .9}h9.2v5.2h-9.2z' if look in ('run', 'bad') else f'M{left} {up}h11v7h-11z'
+                drawn.append(tag(f'path.{look}', d=shape, style=colour(run, probe)))
+    return tag('svg.mini', *drawn, width=len(STEPS) * width, height=len(run.probes) * height, aria_hidden='true') if drawn else None
+
+
+# ── The board ─────────────────────────────────────────────────
+
+def looks(job, step: str) -> tuple[str, object]:
+    """One of the five looks of a cell, and what stands in it."""
+    if job.state == 'running':
+        return 'run', job.shows
+    if job.state == 'failed':
+        return 'bad', 'failed'
+    if job.state == 'done' and job.wrong:
+        return 'bad', job.shows
+    if job.state in ('done', 'out of date', 'removed'):
+        shows = 'deleted' if job.state == 'removed' else job.shows or icon(TICK)
+        return 'done' if job.state == 'done' else 'old', shows
+    return 'todo', job.state        # nothing yet, or stopped
+
+def board(page):
+    run = page.run
+    if not run.sessions:
+        return tag('section.board', tag('div.start', tag('p.note', 'There are no recordings in this session.'), plus(page)))
+    rows = [(probe, colour(run, probe), '.adc' if probe == ADC else '') for probe in run.probes]
+    band = lambda content, probe, style, kind, more='': tag(f'div.band{kind}{more}', *content, style=style, key=probe)
+    title, unit = plot_name(page)
+
+    names = tag('div.names', tag('div.hd.what', tag('p', title, tag('small', unit))),
+                *[band(name(page, probe), probe, style, kind, '.name') for probe, style, kind in rows])
+    time = tag('div.time', *[recording(page, i, rows) for i in range(len(run.sessions))], style=f'--m:{len(run.sessions)}')
+    joint = tag('div.joint', tag('div.hd', plus(page)))
+    pipes = tag('div.pipes', tag('div.hd', tag('b.who', ''), *[step_header(page, step) for step in STEPS]),
+                *[band([tag('b.who', probe_label(probe)), *[cell(page, step, probe) for step in STEPS]], probe, style, kind) for probe, style, kind in rows])
+    return tag('section.board', names, time, joint, pipes, style=f'--n:{len(rows)}', aria_label='Recordings and steps of every probe')
+
+def name(page, probe: str) -> list:
+    """The switch and the name of a probe."""
+    run, lit = page.run, '.lit' if page.open['probe'] == probe else ''
+    button = tag(f'button.nm{lit}', tag('span', probe_label(probe)), tag('small', beside(page, probe)) if beside(page, probe) else None,
+                 on_click=lambda _: page.open_probe(probe))
+    if probe == ADC:
+        return [button]
+    on = probe not in run.off
+    return [tag('button.sw', role='switch', aria_checked=str(on).lower(), aria_label=probe, disabled=run.locked,
+                title=f'{"Leave out" if on else "Use"} {probe}', on_click=lambda _: page.switch(probe, not on)), button]
+
+def recording(page, i: int, rows: list):
+    """One recording: a column as wide as it is long, with a plot for every probe."""
+    run, session = page.run, page.run.sessions[i]
+    moment, seconds = page.moment, session.seconds or 0
+    lit = moment is not None and moment[0] == i
+    head = tag(f'button.rh{".lit" if lit else ""}', session.name,
+               tag('small', duration(session.seconds / 60) if session.seconds else unusable(session) or '…'),
+               title=session.missing or session.path, on_click=lambda _: page.open_moment(session.path, seconds / 2))
+    plots = []
+    for probe, style, kind in rows:
+        content, look, scale = plot(page, probe, i)
+        look += '.off' if probe in run.off else ''
+        plots.append(tag(f'div.band{kind}', tag(f'button.st{look}', *content, on_click=lambda x: page.open_moment(session.path, x * seconds),
+                                                aria_label=f'{probe_label(probe)} during {session.name}', **scale),
+                         style=style, key=probe))
+    here = tag('i.now', style=f'left:{moment[1] / session.seconds:.2%}') if lit and session.seconds else None
+    return tag('div.rec', tag('div.hd', head), *plots, here, key=session.path, style=f'flex:{session.seconds or 600:.0f} 1 0',
+               data_seconds=session.seconds, data_start=session.start, draggable='false' if run.locked else 'true',
+               on_dragstart=lambda _: page.drag(session.path), on_dragover=lambda _: None, on_drop=lambda _: page.drop(session.path))
+
+KINDS = {'sync': 'Clock drift', 'sort': 'Spikes', 'align': 'Worst error'}
+
+def kind_of_plot(run, picked) -> str:
+    """The plot of the open step if there are results, or else the spikes, or else the clock drift."""
+    has = lambda step: any(one == step and job.state in ('done', 'out of date') for (one, _), job in run.jobs.items())
+    return picked[0] if picked and picked[0] in KINDS and has(picked[0]) else 'sort' if has('sort') else 'sync'
+
+def plot_name(page) -> tuple[str, str]:
+    kind = kind_of_plot(page.run, page.open['step'])
+    top = (page.know('strips', kind) or {}).get('top')
+    return (KINDS[kind], {'sync': f'±{top:g} ms', 'sort': 'by depth', 'align': '0 to 100 µs'}[kind]) if top else ('', '')
+
+def beside(page, probe: str) -> str:
+    """The small line under the name of a probe."""
+    if probe == ADC:
+        many = max(session.inputs for session in page.run.sessions) if page.run.sessions else 0
+        return f'{many} inputs' if many else ''
+    seen = page.know('strips', kind_of_plot(page.run, page.open['step'])) or {}
+    return 'left out' if probe in page.run.off else 'clock drift' if probe in seen.get('own', []) else ''
+
+def unusable(session) -> str:
+    return 'not found' if session.missing == GONE else 'not readable' if session.missing else ''
+
+def plot(page, probe: str, i: int) -> tuple[list, str, dict]:
+    """What one probe shows during one recording, a class for it, and its scale for the line under the pointer."""
+    session = page.run.sessions[i]
+    if session.missing:
+        return ([tag('b', unusable(session))] if probe == page.run.probes[0] else []), '.none', {}
+    if probe == ADC:
+        return time_axis(session), '', {}
+    drawn = (page.know('strips', kind_of_plot(page.run, page.open['step'])) or {}).get('rows', {}).get(probe)
+    drawn = drawn[i] if drawn and i < len(drawn) else None      # the plots of a new recording come a moment later
+    if not drawn:
+        return [], '', {}
+    if 'picture' in drawn:
+        return [tag('i.cloud', style=f'mask:url(/spikes/{drawn["picture"]}.png) {drawn["part"]} no-repeat')], '', {}
+    scale = {f'data_{word}': drawn[word] for word in ('low', 'top', 'unit')}
+    if 'dots' in drawn:
+        return [paths(('dots.value', drawn['dots']))], '', scale
+    return [paths(('zero', 'M0 50H1000'), ('value', drawn['line']))], '', scale
+
+def time_axis(session) -> list:
+    """All times are times of the ADC, so its row is the axis: a mark every ten minutes, and a number at every hour."""
+    if not session.seconds:
+        return []
+    first = -(-session.start // 600) * 600
+    marks = [first + i * 600 for i in range(int((session.start + session.seconds - first) // 600) + 1)]
+    across = lambda at: (at - session.start) / session.seconds
+    line = 'M0 42H1000' + ''.join(f'M{across(at) * 1000:.1f} 42V{51 if at % 3600 else 60}' for at in marks)
+    hours = [tag('small', f'{at / 3600:.0f} h' if at else '0', style=f'left:clamp({14 if at else 8}px,{across(at):.2%},100% - 14px)')
+             for at in marks if at % 3600 == 0]
+    return [paths(('rule', line)), *hours]
+
+def plus(page):
+    if page.run.locked:
+        return None
+    button = tag('button.plus', '+', on_click=page.add_recording, title='Add a recording', aria_label='Add a recording',
+                 aria_expanded=str(page.adding).lower())
+    if not page.adding:
+        return button
+    today = {configs.day_of(session.path) for session in page.run.sessions}
+    found = sorted(page.fresh or [], key=lambda one: one[0] not in today)       # the same day comes first
+    shown = [tag('div.ses', tag('button', tag('span', session.name), tag('small', f'{day(date)},{length(session)}'),
+                                on_click=lambda _, path=session.path: page.add(path)), key=session.path)
+             for date, sessions in found for session in sessions][:12]
+    return tag('div', button, tag('div.runs.more', *(shown or [tag('p.note', 'Looking …' if page.fresh is None else
+                                                                   'There are no other recordings in these folders.')])))
+
+def step_header(page, step: str):
+    """The name of a step and how long it takes, for all probes together."""
+    run, picked = page.run, page.open['step']
+    minutes = [job.minutes for (one, _), job in run.jobs.items() if one == step and job.minutes is not None]
+    off = '' if any(one == step for one, _ in run.jobs) or run.stands == 'empty' else '.off'
+    says = 'off' if off else brief(sum(minutes)) if minutes else ''
+    return tag(f'button.sh{off}{".lit" if picked and picked[0] == step else ""}', step.capitalize(), tag('small', says),
+               key=step, on_click=lambda _: page.open_step(step))
+
+def cell(page, step: str, probe: str):
+    """How one job stands. See looks()."""
+    job = page.run.jobs.get((step, probe))
+    if job is None:
+        return tag('div.cell.off', key=step)
+    look, shows = looks(job, step)
+    says = f'{probe_label(probe)}, {step}: {job.state or "to do"}{", " + plain(job.why) if job.why else ""}'
+    bar = f'--part:{job.part or 0:.3f};--k:{job.of}' if look == 'run' else ''
+    picked = '.pick' if page.open['step'] == (step, probe) else ''
+    return tag(f'button.cell.{look}{picked}', shows if not isinstance(shows, str) else tag('span', shows) if shows else None,
+               key=step, style=bar, title=says, aria_label=says, on_click=lambda _: page.open_step(step, probe))

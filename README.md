@@ -41,13 +41,28 @@ Use `uv tool` to install the pipeline as a globally available command:
 uv tool install "pipeline@git+https://github.com/8Nero/pipeline.git"
 ```
 
-To update to the latest version:
+To update to the latest version, while nothing runs or waits and the page is closed:
 
 ```bash
 uv tool upgrade pipeline
 ```
 
 ## Usage
+
+### In the Browser
+
+```bash
+gui /path/to/configs    # the folder with your config files
+gui                     # this folder, or the last one you used
+```
+
+The page shows a run on one board: the recordings from left to right, a row for each probe and a column for each step. Click anything to open it. A step has its settings, its result and its log.
+
+- **A new session:** the page lists the recordings that are in no config yet. Pick them, and it writes the config.
+- **Changes** go into the config file at once, and you can undo them. Your comments in the file stay.
+- **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.
+- **A sort is only replaced after you say so**, here and on the server. The server keeps the old one in `old_sorts`. With *Keep both*, the new run gets a name and a config of its own, such as `monday_run2`. The page does not look at `overwrite` in the config.
+- Only the computer itself can open the page. For a workstation, use remote desktop.
 
 ### In the Terminal
 
@@ -61,6 +76,73 @@ pipe /path/to/config.yaml --only sync
 pipe /path/to/config.yaml --only sort align --probes ProbeA
 ```
 
+### In the Background
+
+`runner` is a waiting line for runs. They go on when you close the terminal or disconnect the remote desktop.
+
+```bash
+runner add /path/to/config.yaml     # put a run in the line, --only and --probes work here too
+runner                              # show the line
+runner stop 2                       # stop a run, or take it out of the line
+runner start 2                      # start it again, it goes on where it was
+```
+
+```text
+1  monday     done     2026-12-22 18:40
+2  tuesday    running  2026-12-23 14:05  ProbeA sort, ProbeB join
+3  wednesday  waiting  2026-12-23 14:20
+```
+
+One run at a time has the computer. Inside a run, a join, a sort and a copy go on side by side, so it takes less time than `pipe`.
+
+- The config is copied when you add a run, so you can change the file right away for the next session.
+- `runner show 2` shows how far run 2 is.
+- Do not sign out of Windows, because that ends the runs. After that, a restart or a power cut, `runner start` goes on with everything that was broken off.
+- `copy_mode: 'prompt'` does not work here, because nobody is there to answer.
+- Every user account of a computer has a line of its own, and `pipe` does not wait for it.
+
+### How Far a Run Is
+
+```bash
+pipe /path/to/config.yaml --status
+```
+
+```text
+my_session
+
+        sync  join  sort     align  copy
+ADC     done  done                  done
+ProbeA  done  done  done     done   out of date
+ProbeB  done  done  running  -      -
+
+ProbeA copy  out of date: kilosort/cluster_group.tsv is not on the server
+ProbeB sort  running: started on RIG-1, 2026-12-23 14:05
+```
+
+This only looks, so it also works while the pipeline runs.
+
+| Word | Meaning |
+| --- | --- |
+| `done` | the results are there and fit the config |
+| `out of date` | the recordings, a setting or a file has changed since then, or an older version made it |
+| `failed` | the reason is below the table |
+| `stopped` | by Ctrl+C, a crash or a power cut |
+| `removed` | it was done, but the files are gone |
+| `done*` | made before there were status files, so its settings are unknown |
+| `-` | not done yet |
+
+### When Something Changes
+
+Change the config and run it again. With the same `run_name`:
+
+| Change | The next run |
+| --- | --- |
+| recordings added, removed or in another order | makes everything again. If there is a sort already, it stops and changes nothing, because your work in phy may be in it. To keep that sort, change `run_name`. To replace it, set `overwrite: True` for one run |
+| `target_fs` | makes only the EEG again |
+| `per_shank` | sorts again and keeps the other sort next to it |
+
+If the sort that should replace an old one fails early, the old one is still there. Rename both of these back: `kilosort/params.old` to `params.py`, and `status/sort.old` to `sort.json`. With `per_shank`, rename `params.old` in every `kilosort/shank_<id>/`, and `status/sort_per_shank.old` to `sort_per_shank.json`.
+
 ### On Several Workstations
 
 Give each workstation its own probes. They use the same `run_name` and the same `remote_output`, and one of them also does the ADC:
@@ -69,6 +151,34 @@ Give each workstation its own probes. They use the same `run_name` and the same 
 pipe /path/to/config.yaml --probes ProbeA ADC     # workstation 1
 pipe /path/to/config.yaml --probes ProbeB         # workstation 2
 ```
+
+`--status` looks on the server for probes that are not on this computer, so every workstation shows what the others have copied. On the page, switch off the probes that another workstation does.
+
+A probe that is finished on the server is left alone, also if you delete it on this computer. To do it again here, use `--probes` and `overwrite: True`. If two workstations have sorted the same probe, the second copy stops and says so.
+
+A sort on the server is never lost: if a new one takes its place, the old one goes to `<probe>/old_sorts/` there, with your work in phy. Delete it when you do not need it any more. Only `copy_mode: 'prompt'` does not do this, because it asks you about each file.
+
+### Results From Before December 2026
+
+Earlier versions gave wrong `adc_spike_times.npy` in three cases:
+
+- With the ADC as main clock in Open Ephys, the times were too early, by about 0.3 s per hour. With a probe as main clock, those of the other probes could be off by up to about 0.05 s per hour. This added up over the recordings.
+- After a lost sync pulse, they could be wrong by seconds until the end of the recording.
+- If a probe stopped before the ADC, the spikes next to the border to the next recording could be wrong by up to as long as the probe was missing.
+
+The spikes themselves are right, so no new sort is needed. `--status` and the page show all old results as `out of date`. First update every workstation, because an older version would copy the old times again. Then run them again:
+
+```bash
+pipe /path/to/config.yaml --only sync align copy
+```
+
+This needs the recordings, so a probe that was deleted from them stays `out of date`. The log says how far the spikes have moved. Results that are only on the server are left alone. To repair them there, set `local_output` to the same folder as `remote_output` for this one run, and leave out `copy`:
+
+```bash
+pipe /path/to/config.yaml --only sync align
+```
+
+The `sync_map.npy` of the ADC is new as well, so convert camera pulses and other signals again. With `copy_mode: 'skip-all'`, the old files stay on the server.
 
 ### Configuration
 
@@ -87,7 +197,7 @@ copy_mode: 'newer'                  # 'newer', 'prompt', 'all', 'skip-all'
 copy_joined: True                   # False: the concatenated recordings of the probes stay on this computer
 target_fs: 1250.0                   # Target EEG sampling frequency (Hz)
 verbose: True
-overwrite: False
+overwrite: False                    # True: make everything again, also a sort with your work in phy
 # SpikeInterface concatenation arguments
 job_kwargs:
   n_jobs: 4
@@ -114,22 +224,36 @@ The following tree shows the main outputs from a typical run; SpikeInterface and
 │   │   └── si_folder.json          # SpikeInterface metadata
 │   ├── eeg.dat                     # Decimated EEG (if target_fs is set)
 │   ├── probe_geometry.png          # Probe geometry plot
-│   ├── sync_map.npy                # [N × 2] array of [probe_time_s, adc_time_s] pairs
+│   ├── sync_map.npy                # [N × 2] array of [probe_time_s, adc_time_s] pairs, see below
 │   ├── sync_drift.png              # Clock drift visualization
 │   ├── adc_spike_times.npy         # Spike times interpolated to the ADC time base
-│   └── kilosort/                   # Kilosort4 outputs
+│   ├── kilosort/                   # Kilosort4 outputs
+│   └── status/                     # One file per step: how it went, recordings, settings, versions
 ├── ProbeB/
 │   └── ...
 └── OneBox-ADC/
     ├── concat/
     │   ├── traces_cached_seg0.raw  # Concatenated ADC binary data
     │   └── si_folder.json          # SpikeInterface metadata
-    ├── sync_map.npy                # Global ADC sample indices → timestamps (s)
+    ├── sync_map.npy                # [N × 2] array of [adc_sample, adc_time_s] pairs, see below
     ├── periods_samples.npy         # Global session start/end sample indices
     └── periods_timestamps.npy      # Global session start/end timestamps (s)
 ```
 
 With `per_shank: True`, each shank is sorted on its own. Kilosort4 results are stored in `kilosort/shank_<id>/`, and interpolated spike times are written to `adc_spike_times_<id>.npy`. If one shank cannot be sorted, the others are kept. To go on without it, run `pipe /path/to/config.yaml --only align copy`.
+
+### Times
+
+All times are seconds since the ADC started in the first recording, with all recordings joined. They follow the main clock of Open Ephys. Between two rows of a `sync_map.npy`, time is a straight line. So this gives the time of any sample of the ADC, for example of a camera pulse:
+
+```python
+samples, times = np.load('OneBox-ADC/sync_map.npy').T
+camera_times = np.interp(camera_samples, samples, times)       # samples of the joined ADC, not those of Open Ephys
+```
+
+- `sync` counts samples. It does not use the timestamps of Open Ephys for single pulses, because they jump by up to some milliseconds. So spikes and ADC fit together, whichever stream is the main clock.
+- It finds out which pulse of the probe is which one of the ADC. A pulse that only one of them has heard is left out, and changes nothing for the others. If the pulses do not fit together, `sync` stops and says so.
+- If a probe stops before the ADC or the other way round, the next recording still starts at the right time. Spikes from a time when the ADC did not record get the time of its nearest sample. Only before the first and after the last recording, their time goes on.
 
 ## Running on Quest
 
@@ -141,7 +265,7 @@ See the [tutorial notebook](tutorial.ipynb) for a detailed walkthrough.
 
 ## Tests
 
-The tests run the pipeline on a small fake session in about a minute. They need no GPU, because a stand-in takes the place of Kilosort4.
+The tests run the pipeline on small fake sessions in a few minutes. They need no GPU, because a stand-in takes the place of Kilosort4.
 
 ```bash
 uv run --with pytest pytest

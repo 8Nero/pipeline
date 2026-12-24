@@ -99,6 +99,12 @@ squeue -u <netid>
 squeue -j <job-id>
 ```
 
+To see how far each probe is, also while the job is running:
+
+```bash
+uv run pipe /path/to/config.yaml --status
+```
+
 After the job has completed successfully, check its resource usage with:
 
 ```bash

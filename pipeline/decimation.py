@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from spikeinterface.core import BaseRecording, BaseRecordingSegment
 
 
@@ -47,3 +49,12 @@ class DecimatedRecording(BaseRecording):
     
     def __repr__(self):
         return f"DecimatedRecording({self._parent}, factor={self._factor})"
+
+
+def decimate(rec: BaseRecording, target_fs: float) -> DecimatedRecording:
+    """Bring a recording down to about target_fs, or a little more."""
+    return DecimatedRecording(rec, int(rec.get_sampling_frequency() / target_fs))
+
+def is_decimated(file: Path, samples: int, channels: int, fs: float, target_fs: float) -> bool:
+    """Whether a file holds a recording of this length at the lower rate. With another rate it has another size."""
+    return file.exists() and file.stat().st_size == samples // int(fs / target_fs) * channels * 2

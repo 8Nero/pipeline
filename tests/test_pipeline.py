@@ -2,76 +2,26 @@
 
     uv run --with pytest pytest
 """
-import os
-import sys
-from pathlib import Path
+import shutil
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-import yaml
 
+from conftest import pipe, results, write_config
 from fake_session import write_session
 from pipeline import run_script
 from pipeline.operations import join
 from pipeline.utils import load_config
 
-HERE = Path(__file__).parent
-os.environ['PYTHONPATH'] = os.pathsep.join([str(HERE / 'stand_in'), str(HERE.parent)])     # for the sort process
-
-
-@pytest.fixture(scope='session')
-def sessions(tmp_path_factory):
-    """Two recordings of ProbeA, ProbeB and the ADC."""
-    folder = tmp_path_factory.mktemp('raw')
-    for i in range(2):
-        write_session(folder / f'recording_{i}', seed=i)
-    return [str(folder / 'recording_0'), str(folder / 'recording_1')]
-
-
-@pytest.fixture(scope='session')
-def full(tmp_path_factory, sessions):
-    """The folder of one complete run."""
-    folder = tmp_path_factory.mktemp('full')
-    assert pipe(write_config(folder, sessions)) == 0
-    return folder
-
-
-def write_config(folder, sessions, **changes):
-    config = {
-        'run_name': 'Test', 'session_paths': sessions, 'target_fs': 1250.0, 'copy_mode': 'newer',
-        'local_output': str(folder / 'local'), 'remote_output': str(folder / 'remote'),
-        'verbose': False, 'overwrite': False, 'per_shank': False,
-        'job_kwargs': {'n_jobs': 1, 'chunk_duration': '2s', 'progress_bar': False},
-    }
-    folder.mkdir(exist_ok=True)
-    (folder / 'config.yaml').write_text(yaml.safe_dump({**config, **changes}, allow_unicode=True), encoding='utf-8')
-    return folder / 'config.yaml'
-
-
-def pipe(config, *options):
-    """The command `pipe config.yaml --options`. Returns its exit code."""
-    sys.argv = ['pipe', str(config), *options]
-    try:
-        run_script.main()
-    except SystemExit as stop:
-        return stop.code
-    return 0
-
-
-def results(folder):
-    """Every result below the folder with its content."""
-    return {p.relative_to(folder).as_posix(): p.read_bytes()
-            for p in folder.rglob('*') if p.suffix in ('.npy', '.dat', '.raw', '.png')}
-
 
 def test_spikes_get_the_right_adc_time(full):
-    """ProbeA starts 40 ms before the ADC, in both recordings. So its spikes are 40 ms off in the first and 80 ms in the second.
-    In between, from the last pulse at 7.5 s to the next one at 8.5 s, the shift is only interpolated."""
+    """ProbeA starts 40 ms before the ADC, in both recordings. So its spikes are 40 ms off in the first and 80 ms in the second."""
     probe = full / 'local' / 'test' / 'ProbeA'
     spikes = np.load(probe / 'kilosort' / 'spike_times.npy') / 30000
     shift = np.load(probe / 'adc_spike_times.npy') - spikes
-    assert np.allclose(shift[spikes < 7.5], -0.04, atol=1e-4)
-    assert np.allclose(shift[spikes > 8.6], -0.08, atol=1e-4)
+    assert np.allclose(shift[spikes < 8], -0.04, atol=1e-4)
+    assert np.allclose(shift[spikes > 8.04], -0.08, atol=1e-4)
 
 
 def test_everything_is_copied(full):
@@ -112,7 +62,7 @@ def test_a_loose_sync_cable_does_not_stop_the_sort(sessions, tmp_path, capfd):
     write_session(tmp_path / 'loose', silent=['ProbeA'])
     config, probe = write_config(tmp_path, [sessions[0], str(tmp_path / 'loose')]), tmp_path / 'local' / 'test' / 'ProbeA'
     assert pipe(config, '--probes', 'ProbeA') == 1
-    assert 'No sync pulses from ProbeA in recording 1' in capfd.readouterr().err
+    assert 'No sync pulses from ProbeA in loose' in capfd.readouterr().err
     assert (probe / 'kilosort' / 'spike_times.npy').exists()
     assert not (probe / 'adc_spike_times.npy').exists()
 
@@ -132,15 +82,46 @@ def test_each_shank_is_a_sort_of_its_own(sessions, tmp_path, monkeypatch):
 
 
 def test_a_broken_off_join_starts_again(full, sessions, tmp_path):
+    """Half a joined file has its full size already, only binary.json is missing."""
     config, probe = write_config(tmp_path, sessions), tmp_path / 'local' / 'test' / 'ProbeA'
+    joined = (full / 'local' / 'test' / 'ProbeA' / 'concat' / 'traces_cached_seg0.raw').read_bytes()
     (probe / 'concat').mkdir(parents=True)
-    (probe / 'concat' / 'traces_cached_seg0.raw').write_bytes(bytes(1000))
+    (probe / 'concat' / 'traces_cached_seg0.raw').write_bytes(joined[:-1000] + bytes(1000))
     (probe / 'eeg.part').write_bytes(bytes(1000))
     assert pipe(config, '--only', 'sort', '--probes', 'ProbeA') == 1
     assert pipe(config, '--only', 'join', '--probes', 'ProbeA') == 0
     whole = results(full / 'local' / 'test' / 'ProbeA')
     assert all(whole[name] == content for name, content in results(probe).items())
     assert not (probe / 'eeg.part').exists()
+
+
+def test_a_join_that_was_broken_off_at_the_very_end(finished):
+    """SpikeInterface writes si_folder.json last. Everything works without it."""
+    probe = finished / 'local' / 'test' / 'ProbeA'
+    before = results(probe)
+    (probe / 'concat' / 'si_folder.json').unlink()
+    (probe / 'eeg.dat').unlink()
+    shutil.rmtree(probe / 'kilosort')
+    shutil.rmtree(finished / 'remote' / 'test' / 'ProbeA')      # or the sort there would be in the way
+    assert pipe(finished / 'config.yaml', '--probes', 'ProbeA') == 0
+    assert results(probe) == before
+
+
+def test_half_a_picture_does_not_stay(finished, monkeypatch):
+    probe = finished / 'local' / 'test' / 'ProbeA'
+    before = results(probe)
+    (probe / 'probe_geometry.png').unlink()
+    (probe / 'eeg.dat').unlink()
+
+    def broken_off(file, **_):
+        file.write_bytes(b'half')
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(plt, 'savefig', broken_off)
+        pipe(finished / 'config.yaml', '--only', 'join', '--probes', 'ProbeA')
+    assert pipe(finished / 'config.yaml', '--only', 'join', '--probes', 'ProbeA') == 0
+    assert results(probe) == before
 
 
 def test_joining_again_in_the_same_process(full, sessions, tmp_path):
@@ -181,7 +162,7 @@ def test_joined_recordings_can_stay_here(full, sessions, tmp_path):
 def test_a_question_does_not_hold_up_a_sort(sessions, tmp_path, monkeypatch):
     """copy_mode prompt waits for an answer, so all the copying comes last."""
     steps = []
-    monkeypatch.setattr(run_script, 'run', lambda jobs, config: steps.extend(step for step, name in jobs))
+    monkeypatch.setattr(run_script, 'run', lambda jobs, *_: steps.extend(step for step, name in jobs))
     pipe(write_config(tmp_path, sessions, copy_mode='prompt'))
     assert steps[-3:] == ['copy'] * 3 and 'copy' not in steps[:-3]
 
