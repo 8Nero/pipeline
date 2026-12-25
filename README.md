@@ -61,15 +61,15 @@ The page shows a run on one board: the recordings from left to right, a row for 
 
 | Mark | Step |
 |---|---|
-| ✓ | done, with the result: the clock error, the size, the good units, the number of spikes with an ADC time |
+| ✓ | done. `sync` also shows how far the two clocks still disagree after it, and `sort` the number of good units |
 | filling disc | running, and how long it still takes |
 | clock | waits for its turn, or for another step |
-| dot | not done. *stopped*: it was broken off, *Continue* does it again. *needs sort*: that step has failed, so this one cannot run |
+| dot | not done. *stopped*: it was broken off, *Continue* does it again. If another step has to be repaired first, point at the dot to see which |
 | ↻ | out of date or deleted, *Continue* does it again |
 | red | failed, or the result cannot be right. Click it to see why |
 
-- **A step** has its result and its log. Join, sort and copy also have settings.
-- **A probe** shows its contacts as `viz` does: strong where the sort has found a good unit, lighter where there are only other units, and pale where there are none. Point at a contact to see its name, its height and its units.
+- **A step** has its result, such as the size or the number of spikes, and its log. Join, sort and copy also have settings.
+- **A probe** shows its contacts as `viz` does: strong where the sort has found a good unit, lighter where there are only other units, and pale where there are none. Point at a contact to see its name, its height and its units. In a wide window the button beside Close lays the probe on its side below the board, and the page remembers it. The tip is then at the left.
 - **A new session** starts with the recordings that are in no session yet. It gets the folders and settings of the latest one, and you can change them before you start.
 - **Changes** are saved at once, and you can undo them.
 - **Remove from the list** only takes a session off the page. Its results stay in their folder.

@@ -129,25 +129,27 @@ def says(folder) -> dict:
 def test_a_finished_run(finished):
     async def steps(window):
         await window.see('All done')
-        assert window.cell('ProbeA', 'sort') == '2 of 4' and window.cell('ProbeB', 'sync').endswith('µs')
+        assert window.cell('ProbeA', 'sort') == '2' and window.cell('ProbeB', 'sync').endswith('µs')
+        assert not any(window.cell(probe, step) for probe, step in (('ProbeA', 'join'), ('ProbeA', 'align'), ('ProbeA', 'copy'), ('ADC', 'sync')))
+        assert window.words((await window.see('Sort', 'button.sh'))) == 'Sort good units' and window.words(window.find('Join', 'button.sh')[0]) == 'Join'
         assert [window.words(one) for one in window.find('', 'button.rh')] == ['0 8 s', '1 8 s']
-        await window.see('Spikes by depth')
-        await window.see('Click a step, a probe or a recording', 'section.mod.session')
-        await window.until(lambda: window.cell('ProbeA', 'copy').endswith('MB'))
+        await window.see('Spikes')
+        await window.see('Results', 'section.mod.session')
 
         # Every panel, from every side
         await window.click('ProbeA', 'button.nm')
-        await window.see('2 good of 4', 'section.mod.probe')        # one more is noise
-        drawn = json.loads((await window.see('2 good of 4', 'probe-map')).props['data-map'])
+        drawn = json.loads((await window.see('2 good of 4', 'probe-map')).props['data-map'])        # one more is noise
+        assert 'of 4' not in window.words(window.find('', 'section.mod.probe')[0])
         assert drawn['sorted'] and sum(contact[4] for contact in drawn['contacts']) == 4
         await window.click('ADC', 'button.nm')
-        await window.see('12 inputs', 'section.mod.probe')
+        await window.see('4 s at 0:00:02', 'section.mod.probe')
+        assert len(window.find('', 'div.in')) == 12
         await window.click('ProbeB during 1')
         assert [window.words(lane).split()[0] for lane in await window.until(lambda: window.find('', 'div.lane'))] == ['ProbeA', 'ProbeB', 'ADC']
         await window.click('Next pulse')
         await window.click('0.3 ms')
         await window.see('µs', 'div.lane')
-        shows = {'sync': 'Clock error', 'join': 'on disk', 'sort': 'good of 4 units', 'align': '500 spikes with their ADC time', 'copy': 'on the server'}
+        shows = {'sync': 'pulses in every probe', 'join': 'eeg.dat', 'sort': 'Moved by up to', 'align': '500 spikes', 'copy': 'on the server'}
         for step in STEPS:
             await window.click(f'ProbeA, {step}: done')
             await window.see(shows[step], 'section.mod.step')
@@ -160,15 +162,15 @@ def test_a_finished_run(finished):
         assert not window.find('cannot be') and not window.find('unreadable')
 
         # A step and a probe that are open together are about the same probe
-        titles = lambda: [window.words(one) for one in window.find('', 'h2')]
+        titles = lambda: [one.props['aria-label'] for one in window.find('', 'section.mod')]
         await window.click('Close', 'button', title='Close')        # the moment
         await window.click('ADC', 'button.nm')
         await window.click('ProbeA, sort: done')
-        await window.until(lambda: titles() == ['ProbeA › Sort', 'ProbeA'])
+        await window.until(lambda: titles() == ['ProbeA, Sort', 'ProbeA'])
         await window.click('ProbeB', 'button.nm')
-        await window.until(lambda: titles() == ['ProbeB › Sort', 'ProbeB'])
+        await window.until(lambda: titles() == ['ProbeB, Sort', 'ProbeB'])
         await window.click('ProbeA, align: done')
-        await window.until(lambda: titles() == ['ProbeA › Align', 'ProbeA'])
+        await window.until(lambda: titles() == ['ProbeA, Align', 'ProbeA'])
         await window.click('ADC', 'button.nm')
         await window.until(lambda: titles() == ['ADC'])
     on_page(finished, steps)
@@ -194,6 +196,74 @@ def test_what_is_wrong_is_on_the_board(finished, sessions):
         write_config(finished, sessions)
         await window.see('Continue')
     on_page(finished, steps)
+
+
+def test_a_sync_that_cannot_be_right(finished, monkeypatch):
+    """The panel of the sync is about all probes, so it says which one it is."""
+    file = finished / 'local' / 'test' / 'ProbeA' / 'sync_map.npy'
+    good = np.load(file)
+    lost = good.copy()
+    lost[20:, 0] = np.r_[good[21:, 0], good[-1, 0] + .3]
+    np.save(file, lost)
+
+    async def steps(window):
+        await window.click('1 problem')
+        await window.see('ProbeA: Some pulses land', 'p.wrong')
+        assert not window.find('pulses in every probe')
+        np.save(file, good)
+        await window.see('pulses in every probe')
+
+        # The pulses of a sync that has failed are not known
+        record = finished / 'local' / 'test' / 'ProbeB' / 'status' / 'sync.json'
+        done = json.loads(record.read_text(encoding='utf-8'))
+        write_record(record, done | {'state': 'failed', 'error': 'ValueError: no sync pulses on this probe'})
+        await window.see('ProbeB: no sync pulses on this probe', 'p.wrong')
+        await window.until(lambda: not window.find('pulses in every probe') and window.find('ProbeA', 'div.tally'))
+        write_record(record, done)
+        await window.see('pulses in every probe')
+
+        monkeypatch.setitem(page.look.ASK, 'sync', lambda _: {'pulses': {'ProbeA': 40, 'ProbeB': 1038}, 'notes': []})
+        await window.see('ProbeA 40 pulses ProbeB 1,038 pulses', 'div.tally')
+    on_page(finished, steps)
+
+
+def test_a_finished_run_with_a_problem_is_not_all_done(finished, monkeypatch):
+    monkeypatch.setattr(page.look, 'LARGE', 1)
+
+    async def steps(window):
+        await window.see('2 problems')
+        assert window.find('Open folder') and not window.find('All done')
+        monkeypatch.setitem(page.look.ASK, 'sorted_units', lambda *_: {'drift': [], 'moved': 0, 'cuts': ''})
+        await window.click('ProbeA, sort: done')
+        await window.see('No drift was measured', 'section.mod.step')
+    on_page(finished, steps)
+
+
+def test_a_probe_that_lies_on_its_side(finished):
+    """Below the board there is room for its long side. The page remembers how you want it."""
+    below = lambda window: [one.props['aria-label'] for one in window.tags[0].default_slot.children if 'mod' in one.classes]
+
+    async def lay_it_down(window):
+        await window.click('ProbeA', 'button.nm')
+        await window.see('2 good of 4', 'probe-map')
+        assert below(window) == []
+        await window.click('Lay it down')
+        await window.until(lambda: below(window) == ['ProbeA'])
+        await window.click('ProbeB during 1')
+        await window.until(lambda: below(window) == ['1', 'ProbeA'])
+        await window.click('ADC', 'button.nm')      # its inputs have a time axis, so they stay as they are. The time is in the other panel
+        await window.see('4 s', 'aside')
+        assert not window.find('4 s at')
+        assert below(window) == ['1'] and not window.find('Lay it down') and not window.find('Put it on the right')
+
+    async def put_it_back(window):
+        await window.click('ProbeB', 'button.nm')
+        await window.until(lambda: below(window) == ['ProbeB'])
+        await window.click('Put it on the right')
+        await window.until(lambda: below(window) == [])
+        await window.see('2 good of 4', 'probe-map')
+    on_page(finished, lay_it_down)
+    on_page(finished, put_it_back)
 
 
 def test_a_file_that_vanishes_while_it_is_read(finished, monkeypatch):
@@ -427,16 +497,17 @@ def test_start_stop_and_go_on(tmp_path, sessions, monkeypatch):
 
     async def steps(window):
         await window.click('Start')
-        await window.see('Sorting ProbeA', seconds=60)
+        await window.see('ProbeA, sort: running', seconds=60)
+        await window.see('Running since', 'p.news')
         await window.click('ProbeA, sort: running')
         await window.see('Drift correction', 'li')
-        assert [window.cell('ProbeA', step) for step in ('align', 'copy')] == ['after sort', 'after align'] and window.find('', 'button.cell.wait')
+        assert [window.cell('ProbeA', step) for step in ('align', 'copy')] == ['', ''] and window.find('waiting, after sort', 'button.cell.wait')
         for step, probe in (('sync', 'ProbeA'), ('join', 'ADC'), ('sort', 'ProbeA'), ('align', 'ProbeA'), ('copy', 'ADC')):
             await window.click(f'{probe}, {step}:')
             await window.see(step.capitalize(), 'section.mod.step')
         await window.click('ProbeA, sort: running')
         await window.click('Settings', 'button')
-        await window.see('Locked, because this run has started')
+        await window.see('Locked while it runs')
         assert all(one.props.get('disabled') for one in window.find('', 'button', aria_pressed='false') if window.words(one) in ('Together', 'Apart'))
         await window.click('Stop')
         await window.see('Continue')
@@ -470,7 +541,7 @@ def test_a_sort_that_fails_or_no_longer_fits(finished, sessions, monkeypatch):
         monkeypatch.delenv('KILOSORT_FAILS_FOR')
         write_config(finished, sessions[:1])
         await window.until(lambda: window.cell('ProbeB', 'sort') and window.find('ProbeB, sort: out of date'))
-        await window.see('ProbeB out of date', 'button.nm')
+        assert window.cell('ProbeB', 'sort') == 'out of date'
         await window.click('Continue')
         await window.see('Replace the sort of ProbeB?')
         await window.click('Keep both')
@@ -482,7 +553,9 @@ def test_a_sort_that_fails_or_no_longer_fits(finished, sessions, monkeypatch):
     on_page(finished, steps)
 
 
-def test_an_answer_counts_only_for_what_was_asked(finished, sessions):
+def test_an_answer_counts_only_for_what_was_asked(finished, sessions, monkeypatch):
+    monkeypatch.setattr(page, 'FULL', 1)
+
     async def steps(window):
         await window.click('', 'button.rh', title=sessions[0])
         await window.click('Leave out')
@@ -492,8 +565,18 @@ def test_an_answer_counts_only_for_what_was_asked(finished, sessions):
         await window.see('All done')
         assert not window.find('Replace the sort')
         await window.click('test', aria_expanded='false')
-        await window.type('Name', 'another')
-        await window.see('so this session keeps its name', 'p.toast')
+        await window.see('New session', 'div.runs')
+        assert not window.find('Name')      # there are results in a folder with this name, so it stays
+        shutil.rmtree(finished / 'local' / 'test')
+        await asyncio.sleep(3)
+        assert not window.find('Name')      # also if they are only on the server
+
+        shutil.move(finished / 'remote' / 'test', finished / 'moved')
+        field = (await window.see('Name', 'label')).default_slot.children[-1]
+        shutil.move(finished / 'moved', finished / 'remote' / 'test')
+        await window.until(lambda: not window.find('Name'))
+        await field.shown.on['change']('another')       # typed just before the page knew
+        await window.see('so this session keeps its name')
         assert says(finished)['run_name'] == 'Test' and runner.line() == []
     on_page(finished, steps)
 
@@ -551,11 +634,11 @@ def test_what_is_only_on_the_server_stays_as_it_is(finished, sessions, monkeypat
 
         shutil.rmtree(finished / 'local' / 'test')
         write_config(finished, sessions, target_fs=2500.0)
-        await window.see('Nothing left to do here The files of ProbeA, ProbeB are on the server')
+        await window.see('ProbeA, ProbeB are on the server')
 
         file = finished / 'remote' / 'test' / 'ProbeA' / 'sync_map.npy'      # as an older version made it
         np.save(file, np.load(file)[1:])
-        await window.see('on the server. Their times are from an older version, see the README')
+        await window.see('on the server with times from an older version, see the README')
     on_page(finished, steps)
 
 
@@ -588,7 +671,8 @@ def test_only_what_is_missing_is_done_again(tmp_path, sessions, monkeypatch):
     async def steps(window):
         await window.click('Start')
         await window.see('1 problem', seconds=60)
-        assert [window.cell('ProbeA', step) for step in ('sort', 'align', 'copy')] == ['failed', 'needs sort', 'needs sort']
+        assert [window.cell('ProbeA', step) for step in ('sort', 'align', 'copy')] == ['failed', '', '']
+        assert all(window.find(f'ProbeA, {step}: to do, needs sort', 'button.cell') for step in ('align', 'copy'))
         mine.write_text(mine.read_text() + '99\tgood\n')
         monkeypatch.delenv('KILOSORT_FAILS_FOR')
         await window.click('ProbeA, sort: failed')
@@ -675,7 +759,7 @@ def test_every_session_waits_only_for_its_own_folder(tmp_path, sessions, monkeyp
             await window.click('first', aria_expanded='false')
             await window.click('second', aria_current='false')
             await window.click('Start')
-            await window.see('Sorting', 'p.news')
+            await window.see('Running since', 'p.news')
             await window.click('Stop')
             await window.see('Continue')
         finally:
@@ -809,7 +893,7 @@ def test_another_workstation_copies_its_probe(finished):
         write_record(there / 'status' / 'copy.json', record | {'state': 'stopped'})
         for folder in ('kilosort', 'status'):
             shutil.copytree(finished / 'remote' / 'test' / 'ProbeA' / folder, there / folder, dirs_exist_ok=True, ignore=lambda *_: ['copy.json'])
-        await window.see('Nothing left to do here But the copy of ProbeB is not finished')
+        await window.see('The copy of ProbeB is not finished')
     on_page(finished, steps)
 
 
@@ -839,7 +923,7 @@ def test_you_leave_out_the_probe_that_is_open(finished, sessions, monkeypatch, s
 
     async def steps(window):
         await window.click('ProbeB', 'button.nm')
-        await window.see('2 good of 4', 'section.mod.probe')
+        await window.see('2 good of 4', 'probe-map')
         if step:
             await window.click(f'ProbeB, {step}: done')
         monkeypatch.setitem(page.look.ASK, 'probe', lambda *args: answer.wait(60) and real(*args))
@@ -847,32 +931,59 @@ def test_you_leave_out_the_probe_that_is_open(finished, sessions, monkeypatch, s
         await window.see('left out', 'button.nm')
         await window.click('', 'button.rh', title=sessions[0])
         await window.see('Next pulse', 'button')
-        titles = ['ProbeA › Sort', 'ProbeA'] if step else ['ProbeB']
-        await window.until(lambda: [window.words(one) for one in window.find('', 'h2')][1:] == titles)
+        titles = ['ProbeA, Sort', 'ProbeA'] if step else ['ProbeB']
+        await window.until(lambda: [one.props['aria-label'] for one in window.find('', 'section.mod')][1:] == titles)
         answer.set()
-        await window.see('2 good of 4' if step else '8 contacts', 'section.mod.probe')
+        await window.see('2 good of 4' if step else '8 contacts', 'probe-map')
     on_page(finished, steps)
 
 
-def test_the_board_does_not_wait_for_the_sizes_of_the_copies(finished, sessions, monkeypatch):
-    """To add up a copy on a slow server takes much longer than to look whether it is there."""
-    real, answer = page.look.ASK['copied'], threading.Event()
-    monkeypatch.setitem(page.look.ASK, 'copied', lambda *args: answer.wait(60) and real(*args))
+def test_the_size_of_a_copy(finished, sessions, monkeypatch):
+    """To add up a copy on a slow server takes much longer than to look whether it is there, so only its panel does it."""
+    real, answer, asked = page.look.ASK['copied'], threading.Event(), []
+    monkeypatch.setitem(page.look.ASK, 'copied', lambda run, name: asked.append(name) or answer.wait(60) and real(run, name))
 
     async def steps(window):
         await window.see('All done')
+        await asyncio.sleep(2)
+        assert not asked and window.find('ProbeA, copy: done', 'button.cell')
+        await window.click('ProbeA, copy: done')
+        await window.see('Waiting for the server', 'p.toast')
+
+        # The board does not wait for it
         write_config(finished, sessions[:1])
         await window.see('ProbeB, sort: out of date', 'button.cell', seconds=page.PATIENCE - 1)
-        await asyncio.sleep(page.PATIENCE)
-        assert window.cell('ProbeA', 'copy') == '' and not window.find('Waiting for the server')
+        await window.click('ProbeA, sort:', 'button.cell')
+        assert not window.find('Waiting for the server', 'p.toast')
+        await window.click('ProbeA, copy:', 'button.cell')
         answer.set()
-        await window.until(lambda: window.cell('ProbeA', 'copy').endswith('MB'))
+        await window.see('MB on the server', 'p.much')
 
-        # After a new copy, the size of the old one is not shown any more
+        # After a new copy it is added up again
         monkeypatch.setitem(page.look.ASK, 'copied', lambda *_: 5 * 1024 ** 2)
         record = finished / 'local' / 'test' / 'ProbeA' / 'status' / 'copy.json'
         write_record(record, json.loads(record.read_text(encoding='utf-8')) | {'started': '2030-01-01 10:00:00+01:00'})
-        await window.until(lambda: window.cell('ProbeA', 'copy') == '5 MB', page.FULL / 2)
+        await window.see('5 MB on the server', 'p.much', seconds=page.FULL / 2)
+
+        # Also if its panel was closed meanwhile
+        await window.click('ProbeA, sort:', 'button.cell')
+        monkeypatch.setitem(page.look.ASK, 'copied', lambda *_: 7 * 1024 ** 2)
+        write_record(record, json.loads(record.read_text(encoding='utf-8')) | {'started': '2030-01-02 10:00:00+01:00'})
+        await asyncio.sleep(3)
+        await window.click('ProbeA, copy:', 'button.cell')
+        await window.see('7 MB on the server', 'p.much', seconds=page.FULL / 2)
+
+        # From time to time it is added up again, and meanwhile the size from before is enough
+        answer.clear()
+        asked.clear()
+        monkeypatch.setitem(page.look.ASK, 'copied', lambda run, name: asked.append(name) or answer.wait(60) and real(run, name))
+        monkeypatch.setattr(page, 'FULL', 1)
+        monkeypatch.setattr(page, 'PATIENCE', 1)
+        while not asked:
+            await asyncio.sleep(.2)
+        await asyncio.sleep(3)
+        assert window.find('7 MB on the server', 'p.much') and not window.find('Waiting for the server', 'p.toast')
+        answer.set()
     on_page(finished, steps)
 
 
@@ -906,7 +1017,7 @@ def test_an_old_yes_does_not_count_for_ever(finished, monkeypatch):
     async def steps(window):
         await window.click('Continue')
         await window.click('Replace')
-        await window.see('Sorting ProbeB', 'p.news')
+        await window.see('ProbeB, sort: running', 'button.cell')
         await window.click('Stop')
         await window.see('ProbeB, sort: stopped', 'button.cell')
         shutil.copytree(there / 'kilosort', here / 'kilosort', dirs_exist_ok=True)
@@ -980,7 +1091,7 @@ def test_many_clicks_while_the_server_does_not_answer(finished, monkeypatch):
                 await asyncio.sleep(.02)
             await window.see('Waiting for the server', 'p.toast')
             await window.click('ProbeA, sort: done')
-            await window.see('good of 4 units')
+            await window.see('Moved by up to')
         finally:
             answer.set()
     on_page(finished, steps)

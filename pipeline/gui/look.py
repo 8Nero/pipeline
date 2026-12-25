@@ -35,7 +35,6 @@ class Session:
     probes: list = field(default_factory=list)      # and the ADC, all that are in it
     seconds: float | None = None    # how long, by the clock of the ADC
     start: float = 0                # where it begins when all are joined
-    hours: str = ''                 # 10:02 to 10:19
 
 @dataclass
 class Job:
@@ -116,19 +115,9 @@ def read_sessions(paths: list[str]) -> tuple[list[Session], list[str]]:
         else:
             session.probes = [*streams]
             probes += [name for name in streams if name not in probes]
-            session.hours = hours(path, session.seconds)
             start += session.seconds or 0
         sessions.append(session)
     return sessions, sorted(probes, key=lambda name: name == ADC)
-
-def hours(path: str, seconds: float) -> str:
-    """10:02 to 10:19"""
-    found = configs.DAY.search(PureWindowsPath(path).name)
-    if not found or not found[4]:
-        return ''
-    begins = int(found[4]) * 60 + int(found[5]) + int(found[6]) / 60
-    clock = lambda minutes: f'{int(minutes // 60 % 24):02}:{int(minutes % 60):02}'
-    return f'{clock(begins)} to {clock(begins + seconds / 60)}'
 
 
 def new_recordings(folders: list[str], known: set[str]) -> list[tuple[str, list[Session]]]:
@@ -310,8 +299,6 @@ def finish(job: Job, step: str, probe: str, run: Run) -> Job:
             seen = sync_errors(run, probe, job)
             job.shows, job.note = seen['off'], seen['fault']
             job.wrong = bool(job.note)
-        elif step == 'sync' and probe == ADC:
-            job.shows = 'reference'
         elif step == 'join' and (written := joined(run.config, probe)):
             job.shows = size(sum(written.values()))
         elif step == 'sort':
@@ -325,11 +312,11 @@ def finish(job: Job, step: str, probe: str, run: Run) -> Job:
     return job
 
 def micro(value: float) -> str:
-    """57 µs, 1.2 ms or 3.4 s"""
-    if value < .05:     # a pulse at which the clock is corrected exactly, the rest is rounding
-        return '0 µs'
-    size, unit = (value, 'µs') if value < 1000 else (value / 1e3, 'ms') if value < 1e6 else (value / 1e6, 's')
-    return f'{size:.3g} {unit}' if size < 100 else f'{size:.0f} {unit}'
+    """57 µs, 1.2 ms or 3.4 s. A sample is 33 µs long, so nobody needs less than one."""
+    if value < 999.5:
+        return f'{value:.0f} µs'
+    size, unit = (value / 1e3, 'ms') if value < 1e6 else (value / 1e6, 's')
+    return f'{size:.1f} {unit}' if size < 9.95 else f'{size:.0f} {unit}'
 
 def short(count: float, units: tuple, step: int) -> str:
     """At most three digits, for the cells."""
@@ -573,7 +560,7 @@ def moment(run: Run, path: str, at: float, zoom: float) -> dict | None:
         return {'why': 'The ADC has no sync pulses in this recording.'}
     here = float(times[np.abs(times - at).argmin()])
     lanes = [(name, *lane(run, name, session, place, here, zoom)) for name in used(run)]
-    lanes.append((ADC, plots.sync_line([session.path], ADC, here, zoom)[0], 'reference', False))
+    lanes.append((ADC, plots.sync_line([session.path], ADC, here, zoom)[0], '', False))
     before, after = times[times < here - zoom / 4], times[times > here + zoom / 4]
     return {'of': (path, at), 'at': here, 'lanes': lanes, 'before': float(before[-1]) if len(before) else None,
             'after': float(after[0]) if len(after) else None}
@@ -596,23 +583,23 @@ def lane(run: Run, probe: str, session: Session, place: Path, at: float, zoom: f
     drawn, off = plots.sync_line(synced, probe, start + at, zoom, seen['map'])
     if np.abs(seen['times'] - start - at).min(initial=1) > 1e-3:
         return drawn, 'no pulse', True
-    sign = '' if off is None or abs(off) < .05 else '−' if off < 0 else '+'
+    sign = '' if off is None or abs(off) < .5 else '−' if off < 0 else '+'
     return drawn, '' if off is None else sign + micro(abs(off)), off is not None and abs(off) > LARGE
 
 @asked
 def sync(run: Run) -> dict:
-    """A row for every probe: its pulses and how far they are off. And where one of the two stopped before the other, which is no fault."""
-    rows, notes, short = [], [], {Path(session.path).name: session.name for session in run.sessions}
+    """How many pulses every probe has, and where one of the two stopped before the other, which is no fault."""
+    pulses, notes, short = {}, [], {Path(session.path).name: session.name for session in run.sessions}
     for name in used(run):
         if plots_ready(run, 'sync', name):
             seen = sync_errors(run, name)
-            rows.append((name, seen['pulses'], seen['off'], bool(seen['fault'])))
+            pulses[name] = seen['pulses']
             for i, seconds in seen['early']:
                 place = seen['names'][i] if seen['names'] else 'one recording'
                 first, then = (probe_label(name), 'the ADC') if seconds > 0 else ('The ADC', probe_label(name))
                 notes.append(f'{first} stops {abs(seconds):.0f} s before {then} in {short.get(place, place)}.'
                              + (' All spikes after that get the same time.' if seconds < 0 else ''))
-    return {'rows': rows, 'notes': notes}
+    return {'pulses': pulses, 'notes': notes}
 
 @asked
 def files(run: Run, name: str) -> list:
@@ -626,9 +613,8 @@ def files(run: Run, name: str) -> list:
 
 @asked
 def sorted_units(run: Run, name: str) -> dict:
-    """How many units a sort found, and how far the tissue moved."""
-    found = units(run.config, name)
-    seen = {'units': len(found), 'good': sum(unit['good'] for unit in found), 'drift': [], 'moved': 0, 'cuts': ''}
+    """How far the tissue moved, as the sort says."""
+    seen = {'drift': [], 'moved': 0, 'cuts': ''}
     lengths = [length for _, length in recorded(run, 'sort', name)]
     if None not in lengths:
         seen['cuts'] = ''.join(f'M{at * 1000:.1f} 0V100' for at in np.cumsum(lengths)[:-1] / sum(lengths))

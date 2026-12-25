@@ -5,12 +5,11 @@ from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 
 from ..status import OLD_SYNC
-from ..utils import ADC, STEPS, format_size, has_step, probe_label
+from ..utils import ADC, STEPS, has_step, probe_label
 from . import configs
 from .draw import folder_field, tag, text_field
 from .look import GONE, size, waits
 
-DOING = {'sort': 'Sorting', 'join': 'Joining', 'copy': 'Copying', 'align': 'Aligning', 'sync': 'Syncing'}
 
 
 # ── Small things ──────────────────────────────────────────────
@@ -22,6 +21,7 @@ def icon(*drawn):
 
 CLOSE = 'M3 3 13 13M13 3 3 13'
 TICK = 'M3.5 8.6l3 3 6-6.7'
+LIE, STAND = 'M14 5v6H6L2.5 8 6 5z', 'M5 2h6v8l-3 3.5L5 10z'       # a probe
 LEFT, RIGHT, DOWN = 'M10.5 2.5 5 8l5.5 5.5', 'M5.5 2.5 11 8l-5.5 5.5', 'M2.5 5.5 8 11l5.5-5.5'
 UNDO = 'M5.6 2.6 2.4 5.8 5.6 9M2.6 5.8h6.6a3.9 3.9 0 0 1 0 7.8H5.4'
 REDO = 'M10.4 2.6l3.2 3.2L10.4 9M13.4 5.8H6.8a3.9 3.9 0 0 0 0 7.8h3.8'
@@ -91,7 +91,7 @@ def top(page):
                sessions(page) if page.listing else None)
 
 def news(big: str, small: str = '', **more):
-    return tag('button.news' if more else 'p.news', tag('b', big), tag('small', small), key='news', **more)
+    return tag('button.news' if more else 'p.news', tag('b', big), tag('small', small) if small else None, key='news', **more)
 
 def go(page) -> list:
     """How the run stands, and the one thing to do about it."""
@@ -114,28 +114,25 @@ def go(page) -> list:
                          title='. '.join(plain(why) for _, _, why in run.problems)))
     other = page.other_run()
     if other and run.stands not in ('running', 'waiting'):
-        shown.append(news(f'{other["name"]} is running', f'since {other["since"][11:16]}', on_click=page.open_other,
-                          title=f'Show {other["name"]}'))
+        shown.append(news(f'{other["name"]} is running', on_click=page.open_other, title=f'Show {other["name"]}'))
     after = ' next' if other else ''
 
     if run.stands == 'running':
-        now = next((job for step in DOING for job in run.jobs.items() if job[0][0] == step and job[1].state == 'running'), None)
-        says = f'{DOING[now[0][0]]} {probe_label(now[0][1])}' if now else 'Starting'
-        ends = f'all done about {clock(run.minutes)}' if run.minutes is not None else f'since {run.place["since"][11:16]}'
+        begun = any(job.state == 'running' for job in run.jobs.values())
+        says = 'Starting' if not begun else f'Running since {run.place["since"][11:16]}' if run.minutes is None else f'Done about {clock(run.minutes)}'
         loses = f' loses {duration(run.loses)}' if run.loses >= 1 else None
-        shown += [news(says, ends), tag('button.btn.first-choice', 'Stop', loses and tag('i', loses), key='go', on_click=page.stop)]
+        shown += [news(says), tag('button.btn.first-choice', 'Stop', loses and tag('i', loses), key='go', on_click=page.stop)]
     elif run.stands == 'waiting':
-        shown += [news('Next' if run.ahead else 'Starting', f'after {", ".join(run.ahead)}' if run.ahead else ''),
+        shown += [news(f'After {", ".join(run.ahead)}' if run.ahead else 'Starting'),
                   tag('button.btn.first-choice', 'Cancel', key='go', on_click=page.stop)]
     elif bad := bad_recording(run):
         shown.append(news(f'{bad.name} cannot be used', bad.missing))
     elif run.stands == 'done':
         rest = [probe for probe in run.probes if any(job.state != 'done' for (_, name), job in run.jobs.items() if name == probe)]
         half = [probe for probe in rest if ('copy', probe) in run.jobs and run.jobs['copy', probe].state not in ('done', 'out of date', '')]
-        where = f'But the copy of {names(half)} is not finished' if half else f'The files of {names(rest)} are on the server'
-        if any(job.why == OLD_SYNC for job in run.jobs.values()):
-            where += '. Their times are from an older version, see the README'
-        shown += [news('Nothing left to do here', where) if rest else news('All done'),
+        where = f'The copy of {names(half)} is not finished' if half else f'{names(rest)} {"is" if len(rest) == 1 else "are"} on the server'
+        old = any(job.why == OLD_SYNC for job in run.jobs.values())
+        shown += [news(where, 'with times from an older version, see the README' if old else '') if rest else None if run.problems else news('All done'),
                   tag('button.btn', 'Open folder', key='folder', on_click=page.open_folder)]
     elif run.stands == 'empty' and (gone := [session.name for session in run.sessions if session.missing]):
         shown.append(news(f'{", ".join(gone) if len(gone) < len(run.sessions) else "The recordings"} cannot be found',
@@ -161,7 +158,7 @@ def no_space(page) -> list:
         need = sum(size for _, size in seen.get('parts', []))
         if need > seen.get('free', need):
             shown.append(tag('button.need', f'Not enough space for {words}', key=f'space {side}', on_click=lambda _, step=step: page.open_settings(step),
-                             title=f'Needs {format_size(need)}, and {format_size(seen["free"])} are free'))
+                             title=f'Needs {size(need)}, and {size(seen["free"])} are free'))
     return shown
 
 def names(probes: list[str]) -> str:
@@ -179,17 +176,18 @@ def sessions(page):
     def one(run):
         here = run.path == page.path
         paths = run.config.get('session_paths')
-        when = ', '.join(filter(None, [day(configs.day_of(paths[0])) if paths else '',
+        date = configs.day_of(paths[0]) if paths else ''
+        when = ', '.join(filter(None, [day(date) if date and date not in run.name else '',
                                        run.stands if run.stands in ('running', 'waiting', 'broken off', 'failed') else '']))
         locked = page.run is None or page.run.locked
-        fields = tag('div.fields', tag('label', 'Name', text_field(run.name, page.rename, disabled=locked)),
-                     *(removal(page, run, locked) if page.own else
-                       [tag('button.place', run.path.name, on_click=lambda _: page.open_path(run.path), title=f'Open {run.path}')]))
+        named = any(job.state in ('done', 'out of date') for job in (page.run or run).jobs.values())      # there is a folder with this name, so it stays
+        fields = [None if locked or named else tag('label', 'Name', text_field(run.name, page.rename)),
+                  *(removal(page, run, locked) if page.own else [])]
         return tag(f'div.ses{".cur" if here else ""}',
                    tag('button', tag('span', run.name), tag('small', when), mini(run), on_click=lambda _: page.show(run.path),
                        aria_current=str(here).lower()),
-                   fields if here else None, key=str(run.path))
-    listed = [tag('p.note', 'Reading …')] if page.runs is None else [one(run) for run in page.runs] or [tag('p.note', 'Your sessions will be listed here.')]
+                   tag('div.fields', *fields) if here and any(fields) else None, key=str(run.path))
+    listed = [tag('p.note', 'Reading …')] if page.runs is None else [one(run) for run in page.runs]
     return tag('div.runs', tag('div.ses', tag('button', tag('span', '+ New session'), on_click=lambda _: page.show(None)), key='new'), *listed, key='list')
 
 def removal(page, run, locked: bool) -> list:
@@ -204,18 +202,13 @@ def removal(page, run, locked: bool) -> list:
 # ── A new session ─────────────────────────────────────────────
 
 CORRECT = {'run_name': 'Correct the name', 'local_output': 'Correct the folder for the results', 'remote_output': 'Correct the folder for the copy'}
-GIVES = {'sync': 'match clocks', 'join': 'one file', 'sort': 'find units', 'align': 'time spikes', 'copy': 'to a server'}
 CHIRP = [.64, .56, .48, .41, .35, .30, .25, .21, .18, .15, .13, .11]        # s between two edges of the sync pulses, then it starts again
 
 def ready(page) -> list:
     """What the new session will be, or what is still to do, and the button that makes it."""
     chosen, results = page.chosen, page.place_for('local_output')
     lacks = 'Choose the folder with your recordings' if not page.raw or page.away else 'Choose your recordings' if not chosen else 'Choose a folder for the results' if not results else next((CORRECT[name] for name in page.unfit), '')
-    says = news(lacks) if lacks else news(name_of(page), f'{many(len(chosen), "recording")}, {duration(sum(one.seconds for one in chosen) / 60)}')
-    return [says, tag('button.btn.first-choice', 'Create session', key='create', disabled=bool(lacks), on_click=page.create)]
-
-def many(number: int, word: str) -> str:
-    return f'{number} {word}{"" if number == 1 else "s"}'
+    return [news(lacks) if lacks else None, tag('button.btn.first-choice', 'Create session', key='create', disabled=bool(lacks), on_click=page.create)]
 
 def name_of(page) -> str:
     return page.called or (configs.new_name([one.path for one in page.chosen]) if page.chosen else '')
@@ -247,18 +240,18 @@ def preview(page):
         start += session.seconds or 0
     if not chosen:
         pulses = paths(('', chirp()))
-        columns = [tag('div.rec.waits', tag('div.hd', tag('div.rh', 'Your recordings', tag('small', 'from left to right, as they were made'))),
+        columns = [tag('div.rec.waits', tag('div.hd', tag('div.rh', 'Your recordings')),
                        *[band([tag(f'div.st.{key}', pulses)], probe, key) for probe, key, _ in rows], key='waits')]
     time = tag('div.time', *columns, style=f'--m:{len(columns)}')
 
     copies = bool(page.place_for('remote_output'))
     on = lambda step, probe: has_step(probe, step) and (step != 'copy' or copies)
-    heads = [tag(f'div.sh{"" if step != "copy" or copies else ".off"}', step.capitalize(), tag('small', GIVES[step]), key=step) for step in STEPS]
+    heads = [tag('div.sh', step.capitalize(), key=step) if step != 'copy' or copies else tag('div.sh.off', 'Copy', tag('small', 'off'), key=step) for step in STEPS]
     todo = lambda step, probe: tag('div.cell.todo', MARKS['todo'], key=step) if on(step, probe) else tag('div.cell.off', key=step)
     pipes = tag('div.pipes', tag('div.hd', tag('b.who', ''), *heads),
                 *[band([tag('b.who', words), *[todo(step, probe) for step in STEPS]], probe, key) for probe, key, words in rows])
     lines = [tag('i.line', style=f'--i:{i}') for i in range(len(rows))]
-    return tag('section.board.ahead', *lines, names, time, tag('div.joint'), pipes, style=f'--n:{len(rows)}', key='ahead',
+    return tag('section.board.ahead', *lines, names, time, tag('div.joint'), pipes, key='ahead',
                aria_label='What the session will look like')
 
 def look_ahead(session, start: float) -> list:
@@ -277,20 +270,18 @@ def chirp() -> str:
 def recordings_panel(page):
     """Where the recordings are, and those that are in no session yet. Each one can be picked, or a whole day."""
     found = page.fresh or []
-    body = [field('Folder', folder_field(page, 'Recordings folder', page.raw, page.set_raw, placeholder='the folder with your Open Ephys sessions'))]
+    body = [field('Recordings', folder_field(page, 'Recordings folder', page.raw, page.set_raw, placeholder='the folder with your Open Ephys sessions'))]
     if page.away:
         body.append(tag('p.wrong', f'{page.away}.'))
-    elif not page.raw:
-        body.append(tag('p.note', 'Every folder in it that holds a Record Node is a recording.'))
-    elif page.fresh is None:
+    elif page.raw and page.fresh is None:
         body.append(tag('p.note', 'Looking …'))
-    elif not found:
-        body.append(tag('p.note', 'There are no new recordings in this folder. Those that are in a session already are not shown.'))
-    else:
+    elif page.raw and not found:
+        body.append(tag('p.note', 'No new recordings here. Those that are in a session already are not shown.'))
+    elif page.raw:
         body.append(tag('div.days', *[one_day(page, date, sessions) for date, sessions in found], role='group', aria_label='Recordings'))
         if len(found) == 12:
             body.append(tag('p.note', 'These are the latest 12 days.'))
-    return tag('section.mod.from', tag('header', tag('h2', 'Recordings')), *body, key='from', aria_label='Recordings')
+    return tag('section.mod.from', *body, key='from', aria_label='Recordings')
 
 def one_day(page, date: str, sessions: list):
     can = [one for one in sessions if not one.missing]
@@ -310,12 +301,11 @@ def session_panel(page):
     why = lambda name: [tag('p.wrong', f'{page.unfit[name]}.', key=f'{name} why')] if name in page.unfit else []
     folder = lambda label, name, more: field(label, folder_field(page, f'{label} folder', page.place_for(name), lambda text: page.set_place(name, text),
                                                                  placeholder=more))
-    guess = configs.new_name([one.path for one in page.chosen]) if page.chosen else 'from the recordings'
-    return tag('section.mod.to', tag('header', tag('h2', 'Session')),
+    guess = configs.new_name([one.path for one in page.chosen]) if page.chosen else 'named after the recordings'
+    return tag('section.mod.to',
                field('Name', text_field(page.called, page.call, aria_label='Name', placeholder=guess)), *why('run_name'),
                folder('Results', 'local_output', 'a folder on this computer'), *why('local_output'),
-               folder('Copy to', 'remote_output', 'nowhere'), *why('remote_output'),
-               tag('p.note', 'Next you see the session on the board. Check its settings there, then start it.'), key='to', aria_label='Session')
+               folder('Copy to', 'remote_output', 'nowhere'), *why('remote_output'), key='to', aria_label='Session')
 
 def field(label: str, control):
     return tag('div.f', tag('span', label), control, key=label)
@@ -347,7 +337,9 @@ MARKS = {
     'wait': icon(WHOLE, 'M8 4.7V8l2.3 1.4'),
     'todo': icon(('circle.dot', {**ROUND, 'r': 2})),
 }
-UNITS = {'sync': 'clock error', 'join': 'size', 'sort': 'good units', 'align': 'spikes', 'copy': 'size'}      # of the results
+UNITS = {'sync': 'clock error', 'join': 'size', 'sort': 'good units', 'align': 'spikes'}        # of the results
+TOLD = ('sync', 'sort')     # only these can turn out well or badly, so only they have a number on the board
+ERROR = 'How far the sync pulses of a probe land from those of the ADC, once its clock is corrected'
 
 def looks(job) -> str:
     """How a job looks: done, old, bad, run or todo. On the board there is also wait, see cell()."""
@@ -363,14 +355,14 @@ def board(page):
     band = lambda content, probe, style, kind: tag(f'div.band{kind}', *content, style=style, key=probe)
     title, unit = plot_name(page)
 
-    names = tag('div.names', tag('div.hd.what', tag('p', title, tag('small', unit))),
+    names = tag('div.names', tag('div.hd.what', tag('p', title, tag('small', unit), title=ABOUT.get(title))),
                 *[band(name(page, probe), probe, style, kind) for probe, style, kind in rows])
     time = tag('div.time', *[recording(page, i, rows) for i in range(len(run.sessions))], style=f'--m:{len(run.sessions)}')
     joint = tag('div.joint', tag('div.hd', plus(page)))
     pipes = tag('div.pipes', tag('div.hd', tag('b.who', ''), *[step_header(page, step) for step in STEPS]),
                 *[band([tag('b.who', probe_label(probe)), *[cell(page, step, probe) for step in STEPS]], probe, style, kind) for probe, style, kind in rows])
     lines = [tag('i.line', style=f'--i:{i}') for i in range(len(rows))]
-    return tag('section.board.rows', *lines, names, time, joint, pipes, style=f'--n:{len(rows)}', aria_label='Recordings and steps of every probe')
+    return tag('section.board.rows', *lines, names, time, joint, pipes, aria_label='Recordings and steps of every probe')
 
 def name(page, probe: str) -> list:
     """The switch and the name of a probe."""
@@ -389,7 +381,7 @@ def recording(page, i: int, rows: list):
     moment, seconds = page.moment, session.seconds or 0
     lit = moment is not None and moment[0] == i
     lasts = duration(session.seconds / 60) if session.seconds else unusable(session) or '…'
-    head = tag(f'button.rh{".lit" if lit else ""}', session.name, tag('small', lasts, title=f'{session.name}, {lasts}'),
+    head = tag(f'button.rh{".lit" if lit else ""}', session.name, tag(f'small{".wrong" if session.missing else ""}', lasts, title=None if session.missing else lasts),
                title=session.missing or session.path, on_click=lambda _: page.open_moment(session.path, seconds / 2))
     plots = []
     for probe, style, kind in rows:
@@ -399,7 +391,7 @@ def recording(page, i: int, rows: list):
                                                 aria_label=f'{probe_label(probe)} during {session.name}', **scale),
                          style=style, key=probe))
     at = at_pulse(page) if lit else 0
-    here = tag('i.now', data_t=clock_time(session.start + at), style=f'left:{at / session.seconds:.2%}') if lit and session.seconds else None
+    here = tag('i.now', style=f'left:{at / session.seconds:.2%}') if lit and session.seconds else None
     return tag('div.rec', tag('div.hd', head), *plots, here, key=session.path, style=f'flex:{session.seconds or 600:.0f} 1 0',
                data_seconds=session.seconds, data_start=session.start, draggable='false' if run.locked else 'true',
                on_dragstart=lambda _: page.drag(session.path), on_dragover=lambda _: None, on_drop=lambda _: page.drop(session.path))
@@ -413,6 +405,7 @@ def at_pulse(page) -> float:
     return seen['at'] if seen.get('of') == (path, at) else at
 
 KINDS = {'sync': 'Clock drift', 'sort': 'Spikes', 'align': 'Clock error'}
+ABOUT = {'Spikes': 'Every spike at its height on the probe, the tip at the bottom'}
 
 def kind_of_plot(run, picked) -> str:
     """The plot of the open step if there are results, or else the spikes, or else the clock drift."""
@@ -422,20 +415,15 @@ def kind_of_plot(run, picked) -> str:
 def plot_name(page) -> tuple[str, str]:
     kind = kind_of_plot(page.run, page.open['step'])
     top = (page.know('strips', kind) or {}).get('top')
-    return (KINDS[kind], {'sync': f'±{top:g} ms', 'sort': 'by depth', 'align': '0 to 100 µs'}[kind]) if top else ('', '')
+    return (KINDS[kind], {'sync': f'±{top:g} ms', 'sort': '', 'align': '0 to 100 µs'}[kind]) if top else ('', '')
 
 def beside(page, probe: str) -> list[str]:
     """The small lines under the name of a probe."""
     run = page.run
     if probe in run.off:
         return ['left out']
-    old = ['out of date'] * any(job.state == 'out of date' and not waits(run, step, probe)[0]
-                                for (step, name), job in run.jobs.items() if name == probe)
-    if probe == ADC:
-        many = max((session.inputs for session in run.sessions), default=0)
-        return old or [f'{many} inputs'] * bool(many)
     seen = page.know('strips', kind_of_plot(run, page.open['step'])) or {}
-    return old + ['clock drift'] * (probe in seen.get('own', []))
+    return ['clock drift'] * (probe in seen.get('own', []))
 
 def unusable(session) -> str:
     return 'not found' if session.missing == GONE else 'not readable' if session.missing else ''
@@ -444,7 +432,7 @@ def plot(page, probe: str, i: int) -> tuple[list, str, dict]:
     """What one probe shows during one recording, a class for it, and its scale for the line under the pointer."""
     session = page.run.sessions[i]
     if session.missing:
-        return ([tag('b', unusable(session))] if probe == page.run.probes[0] else []), '.none', {}
+        return [], '.none', {}
     if probe == ADC:
         return time_axis(session), '', {}
     drawn = (page.know('strips', kind_of_plot(page.run, page.open['step'])) or {}).get('rows', {}).get(probe)
@@ -466,8 +454,7 @@ def time_axis(session) -> list:
     marks = [first + i * 600 for i in range(int((session.start + session.seconds - first) // 600) + 1)]
     across = lambda at: (at - session.start) / session.seconds
     line = 'M0 42H1000' + ''.join(f'M{across(at) * 1000:.1f} 42V{51 if at % 3600 else 60}' for at in marks)
-    hours = [tag('small', f'{at / 3600:.0f} h' if at else '0', style=f'left:clamp({14 if at else 8}px,{across(at):.2%},100% - 14px)')
-             for at in marks if at % 3600 == 0]
+    hours = [tag('small', f'{at / 3600:.0f} h', style=f'left:clamp(14px,{across(at):.2%},100% - 14px)') for at in marks if at and at % 3600 == 0]
     return [paths(('rule', line)), *hours]
 
 def plus(page):
@@ -486,46 +473,50 @@ def plus(page):
                                                                    'There are no other recordings in these folders.')])))
 
 def step_header(page, step: str):
-    """The name of a step, and what the numbers below it are. Before there are any: how long it takes for all probes together."""
+    """The name of a step, and what the numbers below it are as soon as there are any."""
     run, picked = page.run, page.open['step']
     lit = bool(picked) and picked[0] == step
     minutes = [job.minutes for (one, _), job in run.jobs.items() if one == step and job.minutes is not None]
     takes = brief(sum(minutes)) if minutes else ''
     off = '' if any(one == step for one, _ in run.jobs) or run.stands == 'empty' else '.off'
-    says = 'off' if off else UNITS[step] if any(job.state in ('done', 'out of date') for job in run.jobs.values()) else takes
-    return tag(f'button.sh{off}{".lit" if lit else ""}', step.capitalize(), tag('small', says), key=step, data_step=step,
-               title=f'{takes} for all probes together' if takes else None, aria_pressed=str(lit).lower(), on_click=lambda _: page.open_step(step))
+    has = step in TOLD and any(one == step and job.state in ('done', 'out of date') for (one, _), job in run.jobs.items())
+    about = [ERROR if step == 'sync' else '', f'{takes} for all probes together' if takes else '']
+    return tag(f'button.sh{off}{".lit" if lit else ""}', step.capitalize(), tag('small', 'off' if off else UNITS[step] if has else ''), key=step, data_step=step,
+               title='. '.join(filter(None, about)) or None, aria_pressed=str(lit).lower(), on_click=lambda _: page.open_step(step))
 
 def cell(page, step: str, probe: str):
-    """How one job stands: a mark, and one short text next to it. It says the result, how long it still takes, what it waits for or
-    what it needs. Everything else is in the title."""
+    """How one job stands: a mark. Next to it a number if it says how good the result is or how long it still takes, and a word only if
+    something is not as it should be. Everything else is in the title."""
     run, job = page.run, page.run.jobs.get((step, probe))
     if job is None:
         return tag('div.cell.off', key=step)
-    look, (in_line, before) = looks(job), waits(run, step, probe)
+    look, (in_line, before), state = looks(job), waits(run, step, probe), {'removed': 'deleted'}.get(job.state, job.state)
     if in_line and job.state not in ('done', 'running'):
         look = 'wait'
     left = f'{brief(job.left)} left' if job.left is not None else ''
-    result = job.shows
-    if step == 'copy' and look in ('done', 'old') and (there := page.know('copied', probe)):
-        result = size(there)
-    shows = {'run': left or job.shows or 'running', 'wait': f'after {before}' if before else 'in line',
-             'todo': job.state or (f'needs {before}' if before else '')}.get(
-                 look, {'failed': 'failed', 'removed': 'deleted'}.get(job.state, result or 'old version' * (job.why == OLD_SYNC)))
-    number = look in ('run', 'bad') or any(letter.isdigit() for letter in shows)
-    of = job.of if shows == job.shows else ''
+    if look == 'run':
+        shows = left or job.shows or 'running'
+    elif look == 'old':
+        shows = state if job.state == 'removed' else 'old version' if job.why == OLD_SYNC else 'out of date'
+    elif look in ('wait', 'todo'):
+        shows = job.state if look == 'todo' else ''
+    else:
+        shows = 'failed' if job.state == 'failed' else job.shows if step in TOLD or job.wrong else ''
+    number = look in ('run', 'bad') or shows[:1].isdigit()
 
-    says = [job.state or 'to do'] if look != 'wait' else [job.state, 'waiting']
+    says = [state or 'to do'] if look != 'wait' else [state, 'waiting']
     if look == 'run':
         says += [job.shows, job.phases[job.at].lower() if len(job.phases) > 1 else '', left and f'about {left}']
-    elif look in ('wait', 'todo'):
-        says.append(shows if shows != job.state else '')
-    elif result and job.state != 'removed':
-        says.append(' '.join(filter(None, [UNITS[step] if number else '', result, of])))
+    elif look == 'wait':
+        says.append(f'after {before}' if before else 'in line')
+    elif look == 'todo':
+        says.append(f'needs {before}' if before and not job.state else '')
+    elif job.shows and job.state != 'removed':
+        says.append(f'{UNITS[step]} {job.shows} {job.of}'.strip() if step in UNITS and not job.shows.isalpha() else job.shows)
     says += [job.note if job.wrong else '', plain(job.why)]
     says = f'{probe_label(probe)}, {step}: {", ".join(filter(None, says))}'
     picked = page.open['step'] == (step, probe)
     return tag(f'button.cell.{look}{".pick" if picked else ""}', MARKS[look],
-               tag(f'span{"" if number else ".word"}', shows, tag('i', of) if of else None) if shows else None, key=step, data_step=step,
+               tag(f'span{"" if number else ".word"}', shows) if shows else None, key=step, data_step=step,
                style=f'--part:{100 * (job.part or 0):.0f}' if look == 'run' else '', title=says, aria_label=says,
                aria_pressed=str(picked).lower(), on_click=lambda _: page.open_step(step, probe))

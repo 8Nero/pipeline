@@ -41,11 +41,13 @@ def test_what_every_step_has_made(finished):
     run, here = seen(finished), finished / 'local' / 'test'
     shows = {probe: [run.jobs[step, probe].shows for step in STEPS if (step, probe) in run.jobs] for probe in run.probes}
     concat = lambda probe: sum(file.stat().st_size for file in (here / probe / 'concat').rglob('*') if file.is_file())
-    assert shows['ProbeA'][0].endswith('µs') and shows['ProbeA'][2:] == ['2', '500', '']      # the size of a copy takes longer, so it comes later
+    assert shows['ProbeA'][0].endswith('µs') and shows['ProbeA'][2:] == ['2', '500', '']      # to add up a copy takes longer, so only its panel does it
     assert shows['ProbeA'][1] == look.size(concat('ProbeA') + (here / 'ProbeA' / 'eeg.dat').stat().st_size)
-    assert shows[ADC] == ['reference', look.size(concat(ADC)), '']
+    assert shows[ADC] == ['', look.size(concat(ADC)), '']
     assert [look.size(count) for count in (0, 999, 1023, 8.51 * 1024 ** 3, 218.4 * 1024 ** 3)] == \
         ['0 B', '999 B', '0.999 KB', '8.51 GB', '218 GB']
+    assert [look.micro(count) for count in (.2, 28.2, 999.4, 999.6, 1234, 9960, 99.6e3, 359e3, 3.4e6)] == \
+        ['0 µs', '28 µs', '999 µs', '1.0 ms', '1.2 ms', '10 ms', '100 ms', '359 ms', '3.4 s']      # less than a sample says nothing
 
 
 def test_what_a_step_waits_for(finished):
@@ -254,7 +256,7 @@ def test_a_sync_that_cannot_be_right(finished, monkeypatch):
         np.save(file, sync_map)
         run = seen(finished)
         assert run.jobs['sync', 'ProbeA'].wrong and [what[:2] for what in run.problems] == [('sync', 'ProbeA')]
-        assert look.sync(run)['rows'][0][3] and not look.sync(run)['rows'][1][3]
+        assert not run.jobs['sync', 'ProbeB'].wrong
         return run.problems[0][2]
     lost = good.copy()
     lost[20:, 0] = np.r_[good[21:, 0], good[-1, 0] + .3]

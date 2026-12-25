@@ -3,12 +3,13 @@ moment of a recording."""
 import json
 from pathlib import Path
 
-from ..utils import ADC, format_size, probe_label
-from .board import CLOSE, LEFT, RIGHT, about, clock_time, colour, duration, icon, paths, plain
+from ..utils import ADC, probe_label
+from .board import CLOSE, LEFT, LIE, RIGHT, STAND, clock_time, colour, icon, names, paths, plain
 from .draw import folder_field, tag
+from .look import size
 
 ZOOMS = [(4, '4 s'), (.4, '0.4 s'), (3e-4, '0.3 ms')]
-FILES = {'sync': 'sync_map.npy', 'join': 'concat', 'sort': 'kilosort', 'align': 'adc_spike_times.npy', 'copy': ''}
+FILES = {'sort': 'kilosort', 'align': 'adc_spike_times.npy'}
 
 
 def opened(page) -> list[str]:
@@ -17,21 +18,30 @@ def opened(page) -> list[str]:
         return []
     return [kind for kind in PANELS if (page.moment if kind == 'moment' else page.open[kind]) is not None]
 
+def under(page) -> list[str]:
+    """Those below the board: a moment of a recording, and the probe if it lies on its side."""
+    return [kind for kind in opened(page) if kind == 'moment' or kind == 'probe' and page.lying and page.open['probe'] != ADC]
+
 def below(page) -> list:
-    return [moment_panel(page)] if 'moment' in opened(page) else []
+    return [PANELS[kind](page) for kind in reversed(under(page))]
+
+def flat(page) -> int:
+    """How many pixels a probe needs from side to side if it lies: for its scale, and for the columns of contacts of every shank."""
+    seen = page.know('probe', page.open['probe']) if page.open['probe'] not in (None, ADC) else None
+    probe = (seen or {}).get('map') or {'shanks': 1, 'columns': 1}
+    return 28 + probe['shanks'] * max(37, 8 * probe['columns'])
 
 def beside(page):
     """The column on the right. It is always there, so the plots keep their width when something opens."""
-    return tag('aside', *([PANELS[kind](page) for kind in opened(page) if kind != 'moment'] or [session_panel(page)]))
+    return tag('aside', *([PANELS[kind](page) for kind in opened(page) if kind not in under(page)] or [session_panel(page)]))
 
 
 # ── Small things ──────────────────────────────────────────────
 
 def panel(page, kind: str, title: str, tools: list, body: list, foot: list, style: str = '', of: str = ''):
-    """of: what the title is about, for example a probe"""
+    """of: what the title is about, for screen readers. For the eye it is marked elsewhere."""
     close = tag('button.x', icon(CLOSE), on_click=lambda _: page.close(kind), aria_label='Close', title='Close') if kind in PANELS else None
-    head = tag('h2', tag('span', of), tag('i', '›'), title) if of else tag('h2', title, title=title)
-    return tag(f'section.mod.{kind}', tag('header', head, *tools, close), *body, tag('footer', *foot) if any(foot) else None,
+    return tag(f'section.mod.{kind}', tag('header', tag('h2', title, title=title), *tools, close), *body, tag('footer', *foot) if any(foot) else None,
                key=kind, style=style, aria_label=f'{of}, {title}' if of else title)
 
 def choice(label: str, options: list, picked, choose, off: bool = False, kind: str = ''):
@@ -52,9 +62,9 @@ def much(value: str, words: str = '', kind: str = ''):
 def note(text: str, kind: str = '.note'):
     return tag(f'p{kind}', text)
 
-def files(rows: list):
+def files(page, folder: Path, rows: list):
     """rows: name, bytes, and what else there is to say"""
-    cells = [cell for name, size, more in rows for cell in (tag('code', name), tag('b', format_size(size)), tag('small', more))]
+    cells = [cell for name, count, more in rows for cell in (place(page, folder / name), tag('b', size(count)), tag('small', more))]
     return tag('div.files', *cells)
 
 def place(page, path, shown: str = ''):
@@ -66,14 +76,12 @@ def place(page, path, shown: str = ''):
 
 def session_panel(page):
     """As long as nothing is open: where everything is."""
-    config, sessions = page.run.config, page.run.sessions
-    seconds = sum(session.seconds or 0 for session in sessions)
-    says = f'{len(sessions)} recording{"s" if len(sessions) != 1 else ""}' + (f', {duration(seconds / 60)}' if seconds else '')
+    run, config = page.run, page.run.config
     folders = [('Results', config['local_output']), ('Copies', config.get('remote_output'))]
-    return panel(page, 'session', page.run.name, [tag('small', says)],
-                 [tag('div.face', None if page.own else setting('Config', place(page, page.run.path)),
-                      *[setting(words, place(page, folder, str(folder)) if folder else tag('small', 'nowhere')) for words, folder in folders],
-                      note('Click a step, a probe or a recording to see more of it.') if sessions else None)], [])
+    return tag('section.mod.session', tag('div.face', None if page.own else setting('Config', place(page, run.path)),
+                                          *[setting(words, place(page, folder, str(folder))) for words, folder in folders if folder],
+                                          note('Click Join, Sort or Copy for their settings.') if run.stands == 'ready' else None),
+               key='session', aria_label='Session')
 
 
 # ── A probe ───────────────────────────────────────────────────
@@ -84,27 +92,28 @@ def probe_panel(page):
     if probe == ADC:
         return inputs_panel(page)
     seen = page.know('probe', probe) or {}
-    says = '' if 'count' not in seen else f'{seen["count"]} contacts' if 'units' not in seen else \
-        f'{seen["good"]} good of {seen["units"]}' if seen['units'] else 'no units'
     sort = run.jobs.get(('sort', probe))
-    if 'units' in seen and sort and sort.state == 'out of date':
-        says += ', out of date'
+    old = 'out of date' if 'units' in seen and sort and sort.state == 'out of date' else ''
+    says = [f'{seen["good"]} good of {seen["units"]} units' if 'units' in seen else f'{seen.get("count")} contacts', old]
     body = []
     if seen.get('map'):     # probe.js draws it, and writes into small.tell what is under the pointer
-        body = [tag('probe-map', data_map=json.dumps(seen['map'], separators=(',', ':')), role='img', aria_label=f'{probe}: {says}')]
+        body = [tag('probe-map', data_map=json.dumps(seen['map'], separators=(',', ':')), role='img', aria_label=f'{probe}: {", ".join(filter(None, says))}')]
         if 'units' in seen:
             body.append(tag('p.strengths', *[tag(f'span.{kind}', words) for kind, words in
-                                             (('good', 'good units'), ('others', 'other units'), ('none', 'no units'))]))
+                                             (('good', 'good units'), ('others', 'others'), ('none', 'none'))]))
     elif seen.get('why'):
         body = [note(seen['why'])]
-    return panel(page, 'probe', probe, [tag('small.rest', says), tag('small.tell')], body, [], colour(run, probe))
+    says_turn = 'Put it on the right, standing' if page.lying else 'Lay it down, below the board'
+    turn = tag('button.x.turn', icon(STAND if page.lying else LIE), on_click=page.turn_probe, aria_label=says_turn, title=says_turn)
+    return panel(page, 'probe', probe, [tag('small.rest', old), tag('small.tell'), turn], body, [],
+                 colour(run, probe))
 
 def inputs_panel(page):
     """Every input of the ADC, around the moment that the panel next to it shows."""
     i, at = page.moment or (0, 2)
     seen = page.know('inputs', page.run.sessions[i].path, at, near=True) or {}
     rows = [tag('div.in', tag('small', str(i)), tag('div.wave', paths(('', drawn)))) for i, drawn in enumerate(seen.get('paths', []))]
-    return panel(page, 'probe', 'ADC', [tag('small', f'{len(rows)} inputs, 4 s at {clock_time(seen["at"])}' if rows else '')],
+    return panel(page, 'probe', 'ADC', [tag('small', '4 s' if page.moment else f'4 s at {clock_time(seen["at"])}') if rows else None],
                  [tag('div.ins', *rows)] if rows else [note(seen['why'])] if seen.get('why') else [], [], colour(page.run, ADC))
 
 
@@ -115,23 +124,22 @@ def moment_panel(page):
     run, (i, at) = page.run, page.moment
     session = run.sessions[i]
     seen = page.know('moment', session.path, at, page.zoom, near=True) or {}
-    tools = [tag('div.arr', arrow('<', 'Previous pulse', seen.get('before') is not None, lambda _: page.open_moment(session.path, seen['before'])),
+    last = len(run.sessions) - 1
+    what = [] if run.locked or not last else [tag('div.arr.way', tag('span', 'Move'),
+                                                  arrow('<', 'Move earlier', i > 0, lambda _: page.move(session.path, -1)),
+                                                  arrow('>', 'Move later', i < last, lambda _: page.move(session.path, 1))),
+                                              tag('button.link', 'Leave out', on_click=lambda _: page.leave_out(session.path))]
+    tools = [tag('div.arr.when', arrow('<', 'Previous pulse', seen.get('before') is not None, lambda _: page.open_moment(session.path, seen['before'])),
                  tag('span', clock_time(session.start + seen.get('at', at), page.zoom < 1)),
                  arrow('>', 'Next pulse', seen.get('after') is not None, lambda _: page.open_moment(session.path, seen['after']))),
              choice('Zoom', ZOOMS, page.zoom, page.set_zoom)]
     lanes = []
     for probe, drawn, says, wrong in seen.get('lanes', []):
         lanes.append(tag('div.lane', tag('span', probe_label(probe)), tag('div.wave', paths(('', drawn)) if drawn else None),
-                         tag(f'span{".wrong" if wrong else ""}', says) if probe != ADC else tag('small', says),
+                         tag(f'span{".wrong" if wrong else ""}', says),
                          style=colour(run, probe), key=probe))
     body = [tag('div.lanes', tag('i.mid') if lanes else None, *lanes, note(seen['why'], '.wrong') if seen.get('why') else None)]
-    last = len(run.sessions) - 1
-    tools_below = [] if run.locked else [tag('div.arr', tag('span', 'Move'),
-                                             arrow('<', 'Move earlier', i > 0, lambda _: page.move(session.path, -1)),
-                                             arrow('>', 'Move later', i < last, lambda _: page.move(session.path, 1))),
-                                         tag('button.link', 'Leave out', on_click=lambda _: page.leave_out(session.path))] if last else []
-    foot = [tag('small', session.hours) if session.hours else None, place(page, Path(session.path)), *tools_below]
-    return panel(page, 'moment', session.name, tools, body, foot)
+    return panel(page, 'moment', session.name, [tag('div.what', place(page, Path(session.path)), *what), *tools], body, [])
 
 
 # ── A step ────────────────────────────────────────────────────
@@ -143,16 +151,15 @@ def step_panel(page):
         probe = mine[0] if mine else None
     job = run.jobs.get((step, probe))
     face = page.face_of(step, job)
+    whole = step == 'sync' and face == 'result'      # it is about all probes
 
     tools = []
     if face == 'settings':
         tools = [tag('small', 'All probes')]
-    elif len(mine) > 1 and not (step == 'sync' and face == 'result'):
+    elif len(mine) > 1 and not whole:
         short = [probe_label(name).removeprefix('Probe') for name in mine]
         labels = short if len(set(short)) == len(short) else [probe_label(name) for name in mine]
         tools = [choice('Probe', list(zip(mine, labels)), probe, lambda name: page.open_step(step, name))]
-    of = probe_label(probe) if probe and face != 'settings' and not (step == 'sync' and face == 'result') else ''
-
     ran = bool(job and job.state)
     tabs = [('settings', 'Settings')] * (step in SETTINGS) + [('result', 'Progress' if ran and job.state == 'running' else 'Result'),
                                                               ('log', 'Log')] * ran
@@ -160,8 +167,7 @@ def step_panel(page):
     if face == 'settings':
         body = SETTINGS[step](page)
         if run.locked:
-            body.append(note('Locked, because this run has started.' if run.stands == 'running' else
-                             'Locked, because this run is in the line. Cancel it to change them.'))
+            body.append(note('Locked while it runs.' if run.stands == 'running' else 'Locked while it waits. Cancel it to change them.'))
     elif face == 'log':
         body = log(page, step, probe, job)
     elif job is None:
@@ -169,30 +175,41 @@ def step_panel(page):
     elif job.state == 'running':
         body = progress(page, step, probe, job)
     elif not ran:
-        body = [note(NOTHING[step])]
+        body = [note('Not run yet.')]
     else:       # a sort that has failed or was removed would say 0 units
         body = RESULTS[step](page, probe, job) if step == 'sync' or job.state in ('done', 'out of date') else []
     if face != 'settings' and ran and job.state != 'running':
-        why = [note(f'{job.state.capitalize()}: {plain(job.why)}' if job.state in ('failed', 'out of date') else job.state.capitalize(),
-                    '.wrong' if job.state == 'failed' else '.note')] if job.state != 'done' else []
-        if job.wrong:
-            why.append(note(f'{job.note[0].upper()}{job.note[1:]}.', '.wrong'))
+        why = trouble(run, step, mine if whole else [probe])
         if step == 'copy' and not run.server:
             why.append(note('The server cannot be reached, so the copy was not checked.'))
         possible = step == 'sort' or step != 'sync' and probe not in run.elsewhere      # the others need files that are not here
-        again = again_button(page, step, probe) if possible and not run.locked else []
+        possible &= not run.locked and (face == 'result' or job.state != 'done')     # nobody looks for it above the log of a good one
+        again = again_button(page, step, probe) if possible else []
         body = (why + again + body) if face == 'log' else (why + body + again)
 
-    folder = run.config['local_output']
-    if step == 'copy':
-        foot = [place(page, run.config['remote_output'])] if run.config.get('remote_output') else []
-    elif probe:
+    made = []
+    if face == 'result' and ran and step == 'copy' and run.config.get('remote_output'):
+        folder = run.config['remote_output'] / probe
+        made = [place(page, folder, str(folder))]
+    elif face == 'result' and ran and step in FILES:
         file = '' if step == 'align' and run.config.get('per_shank') else FILES[step]       # there is one for each shank
-        foot = [place(page, folder / probe / file, f'{probe}/{file}')]
-    else:
-        foot = []
+        made = [place(page, run.config['local_output'] / probe / file)]
     return panel(page, 'step', step.capitalize(), tools, head + [tag('div.face', *body, key=face, style=colour(run, probe) if probe else '')],
-                 foot, of=of)
+                 made, of=probe_label(probe) if probe and face != 'settings' and not whole else '')
+
+def trouble(run, step: str, probes: list) -> list:
+    """What is not right with these jobs. It says of which probe only if not all have it."""
+    found = {}
+    for probe in probes:
+        job = run.jobs[step, probe]
+        why, word = plain(job.why), {'removed': 'deleted'}.get(job.state, job.state)
+        if job.state == 'failed':
+            found.setdefault((why or 'Failed', '.wrong'), []).append(probe)
+        elif job.state not in ('done', 'running', ''):
+            found.setdefault((word.capitalize() + (f': {why}' if why else ''), '.note'), []).append(probe)
+        if job.wrong:
+            found.setdefault((f'{job.note[0].upper()}{job.note[1:]}.', '.wrong'), []).append(probe)
+    return [note(text if len(those) == len(probes) else f'{names(those)}: {text}', kind) for (text, kind), those in found.items()]
 
 def again_button(page, step: str, probe: str) -> list:
     """Run one job again. A sort can hold work of yours, so that needs a second click. One that has failed goes on where it was."""
@@ -219,17 +236,16 @@ def join_settings(page) -> list:
     config, locked = page.run.config, page.run.locked
     rates = sorted({None, 1000, 1250, 2500, config.get('target_fs')}, key=lambda rate: rate or 0)
     return [disk(page, 'local'),
-            setting('Folder', folder_field(page, 'Folder for the results', page.folder_of('local_output'),
-                                           lambda text: page.set('local_output', text), disabled=locked)),
-            setting('Decimate', choice('Decimate', [(rate, f'{rate:g}' if rate else 'Off') for rate in rates], config.get('target_fs'),
-                                       lambda rate: page.set('target_fs', rate), locked)),
-            note('Decimate also writes eeg.dat, with so many samples per second.')]
+            setting('Results', folder_field(page, 'Folder for the results', page.folder_of('local_output'),
+                                            lambda text: page.set('local_output', text), disabled=locked)),
+            setting('eeg.dat', tag('div.unit', choice('Samples per second of eeg.dat', [(rate, f'{rate:g}' if rate else 'Off') for rate in rates],
+                                                      config.get('target_fs'), lambda rate: page.set('target_fs', rate), locked), tag('small', 'Hz')))]
 
 def sort_settings(page) -> list:
     apart = bool(page.run.config.get('per_shank'))
     return [setting('Shanks', choice('Shanks', [(False, 'Together'), (True, 'Apart')], apart,
                                      lambda value: page.set('per_shank', value), page.run.locked)),
-            note('One sort for each shank. A sort of the whole probe is kept.' if apart else 'One sort for the whole probe.')]
+            note('A sort of the whole probe is kept.') if apart else None]
 
 def copy_settings(page) -> list:
     config, locked = page.run.config, page.run.locked
@@ -237,11 +253,11 @@ def copy_settings(page) -> list:
     to = setting('To', folder_field(page, 'Folder for the copy', page.folder_of('remote_output'),
                                     lambda text: page.set('remote_output', text or None), disabled=locked, placeholder='nowhere'))
     if not on:
-        return [to, note('Give a folder on the server, and every probe is copied when it is done.')]
+        return [to]
     return [disk(page, 'remote'), to,
             setting('Joined files', choice('Joined files', [(True, 'Copy'), (False, 'Leave out')], config.get('copy_joined', True),
                                            lambda value: page.set('copy_joined', value), locked)),
-            *others(page), note('Copies only what is new.' if config.get('copy_mode') == 'newer' else '')]
+            *others(page)]
 
 def others(page) -> list:
     """What happens to files that are there already. Only if the config wants something unusual."""
@@ -258,11 +274,12 @@ def disk(page, where: str):
     if seen.get('why'):
         return note(seen['why'], '.wrong')
     parts, free = seen['parts'], seen['free']
-    need, whole = sum(size for _, size in parts), max(free, sum(size for _, size in parts), 1)
+    need = sum(count for _, count in parts)
+    whole = max(free, need, 1)
     fits = need <= free
-    return tag('div', tag('div.disk', *[tag('i', style=f'{colour(page.run, name)};width:{size / whole:.2%}', key=name,
-                                            title=f'{probe_label(name)}, {format_size(size)}') for name, size in parts]),
-               tag('p.much-less', tag('b', format_size(need)), tag('small', f' of {format_size(free)} free'),
+    return tag('div', tag('div.disk', *[tag('i', style=f'{colour(page.run, name)};width:{count / whole:.2%}', key=name,
+                                            title=f'{probe_label(name)}, {size(count)}') for name, count in parts]),
+               tag('p.much-less', tag('small', 'Needs '), tag('b', size(need)), tag('small', f', {size(free)} free'),
                    None if fits else tag('b.wrong', ' Not enough space')), key='disk')
 
 SETTINGS = {'join': join_settings, 'sort': sort_settings, 'copy': copy_settings}
@@ -280,34 +297,33 @@ def progress(page, step: str, probe: str, job) -> list:
         shown = [much(share), tag('div.bar', tag('i', style=f'width:{job.share:.1%}'))]
     else:
         shown = [much('…', 'running')]
-    says = ', '.join(filter(None, [job.note, f'about {about(job.left)} left' if job.left else '']))
-    return [*shown, note(says[0].upper() + says[1:]) if says else None]
+    return [*shown, note(job.note[0].upper() + job.note[1:]) if job.note else None]
 
 
 # Results
 
 def sync_result(page, probe, job) -> list:
     seen = page.know('sync') or {}
-    rows = [tag('small', ''), tag('small', 'Pulses'), tag('small', 'Clock error')]
-    for name, pulses, off, wrong in seen.get('rows', []):
-        rows += [tag('b', probe_label(name), style=colour(page.run, name)), tag('span', f'{pulses:,}'),
-                 tag(f'span{".wrong" if wrong else ""}', off)]
-    return [tag('div.tally', *rows), note('How far every pulse of a probe lands from the same pulse on the ADC, once its clock is corrected.'),
-            *map(note, seen.get('notes', []))]
+    found = seen.get('pulses', {})
+    every = {name for one, name in page.run.jobs if one == 'sync' and name != ADC}
+    if len(set(found.values())) < 2 and every <= set(found):
+        fine = found and not any(one == 'sync' and job.wrong for (one, _), job in page.run.jobs.items())
+        shown = much(f'{next(iter(found.values())):,}', f'pulses{" in every probe" if len(found) > 1 else ""}') if fine else None
+    else:       # some are missing, or not every probe has its pulses yet
+        shown = tag('div.tally', *[cell for name, pulses in found.items() for cell in
+                                   (tag('b', probe_label(name), style=colour(page.run, name)), tag('span', f'{pulses:,} pulses'))])
+    return [shown, *map(note, seen.get('notes', []))]
 
 def join_result(page, probe, job) -> list:
     seen = page.know('files', probe)
-    if not seen:
-        return []
-    return [much(format_size(sum(size for _, size, _ in seen)), 'on disk'), files(seen)]
+    return [files(page, page.run.config['local_output'] / probe, seen)] if seen else []
 
 def sort_result(page, probe, job) -> list:
     seen = page.know('sorted_units', probe)
     if not seen:
         return []
-    drift = [tag('div.plot', paths(('faint', 'M0 50H1000' + seen['cuts']), *[('', line) for line in seen['drift']]),
-                 tag('small', f'The probe moved by up to {seen["moved"]:.0f} µm'))] if seen.get('drift') else []
-    return [much(str(seen['good']), f'good of {seen["units"]} units')] + drift
+    return [tag('div.plot', paths(('faint', 'M0 50H1000' + seen['cuts']), *[('', line) for line in seen['drift']]),
+                 tag('small', f'Moved by up to {seen["moved"]:.0f} µm'))] if seen['drift'] else [note('No drift was measured.')]
 
 def align_result(page, probe, job) -> list:
     seen = page.know('errors', probe)
@@ -317,12 +333,12 @@ def align_result(page, probe, job) -> list:
     wide = 2 * limit / len(bars)
     drawn = [tag('i', style=f'--v:{count / max(*bars, 1):.3f}', title=f'{count:,} pulses, {between(i * wide - limit, wide)}')
              for i, count in enumerate(bars)]
-    return [much(f'{seen["spikes"]:,}', 'spikes with their ADC time'),
-            tag(f'p{".wrong" if seen["wrong"] else ""}', f'Clock error up to {seen["off"]}'),
+    return [much(f'{seen["spikes"]:,}', 'spikes'),
+            note(f'Clock error up to {seen["off"]}', '.wrong') if seen['wrong'] else None,
             tag('div', tag('div.hist', *drawn, role='img', aria_label=f'How far the pulses land from the ADC, at most {seen["off"]}'),
                 tag('div.axis', *[tag('small', text, style=f'left:{at}%') for text, at in
                                   ((f'−{limit:g}', 4), ('0', 50), (f'+{limit:g} µs', 93))])),
-            note(f'How far each of {seen["pulses"]:,} sync pulses lands from the ADC’s.')]
+            note(f'Clock error of {seen["pulses"]:,} pulses')]
 
 def between(low: float, wide: float) -> str:
     late, near, far = low >= 0, min(abs(low), abs(low + wide)), max(abs(low), abs(low + wide))
@@ -330,14 +346,9 @@ def between(low: float, wide: float) -> str:
 
 def copy_result(page, probe, job) -> list:
     seen = page.know('copied', probe)
-    return [much(format_size(seen), 'on the server')] if seen else []
+    return [much(size(seen), 'on the server')] if seen else []
 
 RESULTS = {'sync': sync_result, 'join': join_result, 'sort': sort_result, 'align': align_result, 'copy': copy_result}
-NOTHING = {'sync': 'Finds the sync pulses of every probe and compares its clock with the ADC.',
-           'join': 'Puts all recordings into one file.',
-           'sort': 'Finds the units with Kilosort.',
-           'align': 'Gives every spike its time on the ADC clock.',
-           'copy': 'Copies the results to the server.'}
 
 def log(page, step: str, probe: str, job) -> list:
     """What the job wrote down. The last lines are in view, see .log in style.css."""

@@ -114,6 +114,7 @@ class Page:
         self.run, self.line, self.runs = None, [], None     # runs: None until they are read
         self.open = {'probe': None, 'moment': None, 'step': None}
         self.zoom, self.face = 4, None
+        self.lying = memory().get('lying', False)     # whether a probe lies below the board, or stands on the right
         self.listing = self.adding = False
         self.asks = None                # what needs a second click
         self.ripe = True                # whether a click can be meant for the question, and not for what was there before
@@ -159,7 +160,7 @@ class Page:
             work['fresh'] = self.read_fresh
         await self.together(work)
         wanted = [key for key in self.wanted if key[0] not in SELDOM or not self.waited]
-        self.soon(self.together({key: partial(self.fetch, key, then_paint=True) for key in wanted if key[0] == 'copied'}))
+        self.soon(self.together({key: partial(self.fetch, key, then_paint=True) for key in wanted if key[0] == 'copied'}))     # can take long
         await self.together({key: partial(self.fetch, key) for key in wanted if key[0] != 'copied'})
         self.paint()
 
@@ -176,8 +177,9 @@ class Page:
 
     @property
     def late(self) -> bool:
-        """Whether something for the screen takes too long. The sizes of the copies are only an extra, so nobody waits for them."""
-        return any(turn == self.turn and key[0] != 'copied' and time.monotonic() - since > PATIENCE - .1
+        """Whether something for the screen takes too long. The size of a copy is read again now and then, and nobody waits for that."""
+        return any(turn == self.turn and time.monotonic() - since > PATIENCE - .1
+                   and (key[0] != 'copied' or key in self.wanted and self.known.get(key) is None)
                    for (turn, key), (_, since) in self.going.items())
 
     async def read_list(self) -> None:
@@ -286,8 +288,10 @@ class Page:
         says = self.message or ('Waiting for the server …' if self.late else '')
         toast = tag(f'p.toast{".bad" if self.wrong and self.message else ""}', says, role='status', key='toast') if says else None
         content = [board.top(self), *below, toast]
-        halved = '.halved' if not self.path or self.run and 'moment' in panels.opened(self) else ''       # less room for the board
-        draw(self.root, [tag(f'main.run{halved}' if self.run or not self.path else 'main', *content)])
+        needs = ''
+        if self.run:        # the plots leave room for the panels below them
+            needs = f'--n:{len(self.run.probes) - (ADC in self.run.probes)};--lanes:{len(look.used(self.run)) + 1};--flat:{panels.flat(self)}px'
+        draw(self.root, [tag('main.run' if self.run or not self.path else 'main', *content, style=needs)])
 
     # ── Small steps ──────────────────────────────────────────
 
@@ -377,6 +381,13 @@ class Page:
         if self.open['probe'] and there and there[1] and there[1] != probe:     # both panels are about the same probe. The ADC has no sort
             self.open['step'], self.asks = (there[0], probe) if (there[0], probe) in self.run.jobs else None, None
         self.paint()
+
+    def turn_probe(self, _=None) -> None:
+        self.lying = not self.lying
+        remember(lying=self.lying)
+        self.paint()
+        with self.root:         # the button is a new one now, so the keyboard would be back at the top of the page
+            ui.run_javascript("requestAnimationFrame(() => document.querySelector('.turn')?.focus())")
 
     def open_moment(self, path: str, at: float) -> None:
         """at: seconds from the start of the recording"""

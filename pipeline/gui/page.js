@@ -3,8 +3,9 @@ import './probe.js'
 
 document.addEventListener('keydown', e => e.key === 'Escape' && emitEvent('escape'))
 
-// The second click of a double click would hit what the first one has brought. A few buttons are made for quick clicks
-document.addEventListener('click', e => e.detail > 1 && !e.target.closest('.arr, .back, .need') && e.stopImmediatePropagation(), true)
+// The second click of a double click would hit what the first one has brought. A few buttons are made for quick clicks.
+// Not those that move a recording: they are where a plot was before the panel opened
+document.addEventListener('click', e => e.detail > 1 && !e.target.closest('.when, .back, .need') && e.stopImmediatePropagation(), true)
 
 // A line under the pointer with the time, and the value of every plot at that time.
 const line = document.createElement('div')
