@@ -11,7 +11,7 @@ from . import operations
 from .probe import list_probes
 from .status import OLD_SYNC, check_sorts, done_since, is_elsewhere, not_done_there, old_sync, table, where
 from .utils import (STEPS, add_choice, check_gpu, copy_to_remote, has_step, load_config, probe_label, setup_logger,
-                    setup_pipeline)
+                    setup_pipeline, unmounted)
 
 # Side by side, there is at most one job of each kind: one that reads the recordings, one on the GPU, and one on the network
 LANES = [('sync', 'join'), ('sort', 'align'), ('copy',)]        # align only takes seconds
@@ -125,12 +125,13 @@ def carry_out(jobs: list[tuple[str, str]], config: dict, side_by_side: bool = Fa
     if any(step == 'copy' for step, name in jobs) and config.get('remote_output') is not None:
         # The logs, and whatever else lies next to the folders of the probes
         try:
-            copy_to_remote(
-                local_path=config['local_output'],
-                remote_path=config['remote_output'],
-                overwrite_mode=config['copy_mode'],
-                skip=list_probes({**config, 'probe_filter': None}),
-            )
+            if not unmounted(config['remote_output'].parent):       # the copy of each probe has said so already
+                copy_to_remote(
+                    local_path=config['local_output'],
+                    remote_path=config['remote_output'],
+                    overwrite_mode=config['copy_mode'],
+                    skip=list_probes({**config, 'probe_filter': None}),
+                )
         except OSError as exc:
             logger.error(f"The logs were not copied. {exc}")
     return failed

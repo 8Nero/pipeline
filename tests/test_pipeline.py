@@ -3,6 +3,8 @@
     uv run --with pytest pytest
 """
 import shutil
+import tomllib
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -10,7 +12,7 @@ import pytest
 
 from conftest import pipe, results, write_config
 from fake_session import write_session
-from pipeline import run_script
+from pipeline import run_script, runner
 from pipeline.operations import join
 from pipeline.utils import load_config
 
@@ -79,6 +81,16 @@ def test_each_shank_is_a_sort_of_its_own(sessions, tmp_path, monkeypatch):
     assert pipe(config, '--probes', 'ProbeA') == 0
     assert np.all(np.load(in_phy) == 7)
     assert {p.name for p in probe.glob('adc_spike_times*')} == {'adc_spike_times_0.npy', 'adc_spike_times_1.npy'}
+
+
+def test_a_probe_with_one_shank(tmp_path):
+    """Its contacts have no shank numbers. Sorting each shank on its own works too."""
+    write_session(tmp_path / 'raw', probes=['ProbeA'], part='NP2003')
+    probe = tmp_path / 'local' / 'test' / 'ProbeA'
+    assert pipe(write_config(tmp_path, [str(tmp_path / 'raw')])) == 0
+    assert (probe / 'adc_spike_times.npy').exists()
+    assert pipe(write_config(tmp_path, [str(tmp_path / 'raw')], per_shank=True)) == 0
+    assert (probe / 'adc_spike_times_0.npy').exists()
 
 
 def test_a_broken_off_join_starts_again(full, sessions, tmp_path):
@@ -150,13 +162,38 @@ def test_a_probe_was_added_later(tmp_path, capfd):
     assert 'ProbeA has 1 recordings, ADC has 2. Use only sessions that have both' in capfd.readouterr().err
 
 
-def test_joined_recordings_can_stay_here(full, sessions, tmp_path):
-    config = write_config(tmp_path, sessions, local_output=str(full / 'local'), copy_joined=False)
+def test_joined_recordings_can_stay_here(finished, sessions, tmp_path):
+    config = write_config(tmp_path, sessions, local_output=str(finished / 'local'), copy_joined=False)
     assert pipe(config, '--only', 'copy') == 0
     copied = tmp_path / 'remote' / 'test'
     assert (copied / 'ProbeA' / 'adc_spike_times.npy').exists()
     assert not (copied / 'ProbeA' / 'concat').exists()
     assert (copied / 'OneBox-ADC' / 'concat' / 'traces_cached_seg0.raw').exists()
+
+
+def test_a_server_that_is_not_connected(finished, sessions, tmp_path, capfd):
+    """Its folder is there, but empty. Nothing may be written into it, and the copy is not done."""
+    server = tmp_path / 'server'
+    server.mkdir()
+    config = write_config(finished, sessions, remote_output=str(server / 'lab'))
+    assert pipe(config) == 1
+    assert 'The server is not connected' in capfd.readouterr().err and not any(server.iterdir())
+
+    (server / 'lab').mkdir()        # now it is there
+    assert pipe(config) == 0
+    assert results(server / 'lab' / 'test') == results(finished / 'local' / 'test')
+
+
+@pytest.mark.parametrize('command', ['pipe', 'runner'])
+@pytest.mark.parametrize('overwrite', ['False', ['sort']])
+def test_a_wrong_overwrite_does_not_replace_a_sort(finished, sessions, tmp_path, monkeypatch, overwrite, command):
+    """With quotes, False is a word, and would count as True."""
+    for name in ('HOME', 'USERPROFILE'):        # a waiting line of its own
+        monkeypatch.setenv(name, str(tmp_path))
+    config, before = write_config(finished, sessions, overwrite=overwrite), results(finished / 'local')
+    with pytest.raises(ValueError, match='overwrite must be True or False, without quotes'):
+        pipe(config) if command == 'pipe' else runner.add(str(config))
+    assert results(finished / 'local') == before and runner.line() == []
 
 
 def test_a_question_does_not_hold_up_a_sort(sessions, tmp_path, monkeypatch):
@@ -193,3 +230,9 @@ def test_a_wrong_command_says_what_is_wrong(sessions, tmp_path, capsys):
     assert pipe(config, '--only', 'sort', '--probes', 'ADC') == 2
     assert pipe(config, '--only', 'copy') == 1
     assert 'The config has no remote_output' in capsys.readouterr().err
+
+
+def test_the_commands_do_not_hide_others():
+    """A command named sort would take the place of the one of Linux."""
+    about = tomllib.loads((Path(__file__).parent.parent / 'pyproject.toml').read_text(encoding='utf-8'))
+    assert set(about['project']['scripts']) == {'pipe', 'runner', 'gui'}

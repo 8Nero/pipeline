@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from spikeinterface.core import NumpyRecording
 
 from fake_session import write_session
 from pipeline.decimation import decimate, is_decimated
@@ -116,3 +117,15 @@ def test_the_size_of_a_decimated_file(tmp_path):
         (tmp_path / 'eeg.dat').write_bytes(small.get_traces().tobytes())
         fits = lambda fs: is_decimated(tmp_path / 'eeg.dat', rec.get_num_samples(), rec.get_num_channels(), rec.get_sampling_frequency(), fs)
         assert fits(target_fs) and not fits(700)
+
+@pytest.mark.parametrize('tone, left', [(8, 1), (300, 1), (700, 0), (2508, 0), (12000, 0)])
+def test_the_eeg_has_only_what_is_in_its_band(tone, left):
+    """A file with 1250 samples a second ends at 625 Hz. Without a low-pass, 2508 Hz would come back as 8 Hz."""
+    wave = 10000 * np.sin(2 * np.pi * tone * np.arange(60000) / 30000)
+    small = decimate(NumpyRecording([np.column_stack([wave, -wave]).astype('int16')], 30000), 1250)
+    eeg = small.get_traces()
+    assert eeg.shape == (2500, 2) and eeg.dtype == 'int16'
+    expected = left * np.column_stack([wave, -wave])[::24]       # nothing is late
+    assert np.abs(eeg - expected)[10:-10].max() < 100
+    pieces = [small.get_traces(start_frame=i, end_frame=min(i + 333, 2500)) for i in range(0, 2500, 333)]
+    assert np.array_equal(np.concatenate(pieces), eeg)           # wherever a chunk begins

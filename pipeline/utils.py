@@ -187,16 +187,22 @@ def load_config(config_path: str) -> dict:
     return config
 
 
-def check_sessions(config: dict) -> None:
-    """Stop if a session is not there."""
+def check_config(config: dict) -> None:
+    """Stop if a setting cannot be right, or if a session is not there."""
+    from .gui.configs import wrong      # it imports this file, so it is not at the top
+
+    again = config.get('overwrite')
+    jobs = isinstance(again, list) and all(isinstance(job, list) and len(job) == 2 for job in again)       # see is_replaced()
+    if why := wrong({**config, 'overwrite': False} if jobs else config):
+        raise ValueError(why)
     missing = [p for p in config.get('session_paths', []) if not Path(p).exists()]
     if missing:
         raise FileNotFoundError(f"Sessions not found:\n" + "\n".join(f"  - {p}" for p in missing))
 
 def setup_pipeline(config_path: str, debug: bool = False) -> dict:
-    """Read the config, check that the sessions are there, create the output folder and start the log."""
+    """Read the config, check it, create the output folder and start the log."""
     config = load_config(config_path)
-    check_sessions(config)
+    check_config(config)
 
     # Logger
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -293,6 +299,14 @@ def files_in(folder: Path, skip: list[str] | tuple[str, ...] = ()) -> list[Path]
         folders[:] = [name for name in folders if Path(here, name) not in left_out]
         found += [Path(here, name) for name in files if Path(here, name) not in left_out]
     return found
+
+
+def unmounted(folder: Path) -> Path | None:
+    """The place where a server should be, if it is not connected: the nearest folder above that is there, and it is empty."""
+    if folder.is_dir():
+        return None
+    nearest = next(place for place in folder.parents if place.is_dir())
+    return None if any(nearest.iterdir()) else nearest
 
 
 def copy_to_remote(

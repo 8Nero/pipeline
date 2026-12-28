@@ -24,7 +24,7 @@ from .probe import (can_read, get_layout, is_joined, list_probes, probe_to_kilos
                     why_unreadable)
 from .sort import is_sorted, kilosort_fs, sorted_samples
 from .utils import (ADC, STEPS, columns, files_in, format_duration, has_step, patiently, probe_label, read_record, timestamp,
-                    versions, write_record)
+                    unmounted, versions, write_record)
 
 BEAT = 5                    # seconds between two signs of life of a running job
 SILENT = 60                 # seconds without one until it counts as stopped
@@ -177,7 +177,10 @@ def check_sorts(step: str, name: str, config: dict) -> None:
                              "To keep it, change run_name. To replace it, set overwrite: True for one run")
 
 def check_inputs(step: str, name: str, config: dict) -> None:
-    """Stop if a job would use results of other recordings than those in the config."""
+    """Stop if a job would use results of other recordings than those in the config, or would copy without the server."""
+    if step == 'copy' and config.get('remote_output') is not None and (place := unmounted(config['remote_output'].parent)):
+        raise FileNotFoundError(f"The server is not connected: {place} is empty. If this is the server, "
+                                f"create {config['remote_output'].parent} first")
     for need in STEPS[step] if step != 'copy' else []:
         if why := other_recordings(need, name, config):
             raise ValueError(f"The {need} does not fit the config: it was {why}. Run {need} again first")
