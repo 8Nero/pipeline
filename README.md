@@ -194,6 +194,8 @@ pipe /path/to/config.yaml --only sync align
 
 The `sync_map.npy` of the ADC is new as well, so convert camera pulses and other signals again. With `copy_mode: 'skip-all'`, the old files stay on the server.
 
+They also made `eeg.dat` without a low-pass filter. Everything above half its rate, such as spikes and noise above 625 Hz, came back as slower waves in the EEG. `--status` does not notice this, because the file has the right size. So delete the `eeg.dat` of each probe in `local_output` once and run the pipeline again. It makes only the EEG again and copies it, and leaves your sort alone.
+
 ### Configuration
 
 The pipeline accepts the path to a `.yaml` configuration file:
@@ -206,7 +208,7 @@ session_paths:                      # Open Ephys session directories containing 
 # probe_filter:                       # Optional; probe names to skip
 #   - "ProbeA"
 local_output: "/local/disk"         # Local output directory
-remote_output: "/remote/storage"    # Optional; local or mounted filesystem destination
+remote_output: "/remote/storage"    # Optional; local or mounted filesystem destination, see below
 copy_mode: 'newer'                  # 'newer', 'prompt', 'all', 'skip-all'
 copy_joined: True                   # False: the concatenated recordings of the probes stay on this computer
 target_fs: 1250.0                   # Target EEG sampling frequency (Hz)
@@ -222,6 +224,8 @@ job_kwargs:
 per_shank: False
 # openblas_threads: 24
 ```
+
+If `remote_output` is on a server, give a folder on it, such as `/mnt/server/lab`, and not the place where it is mounted. Then the copy stops if the server is not connected. With only `/mnt/server`, it cannot see the difference between that and a new, empty folder.
 
 ## Output Structure
 
@@ -284,3 +288,5 @@ The tests run the pipeline on small fake sessions in a few minutes. They need no
 ```bash
 uv run --with pytest pytest
 ```
+
+GitHub runs them after every push.

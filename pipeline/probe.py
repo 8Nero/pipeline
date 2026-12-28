@@ -382,11 +382,12 @@ def drift_of(pulses: np.ndarray) -> tuple[np.ndarray, float]:
     return (probe - adc - slope * adc - start) * 1e3, slope * 1e6
 
 def probe_to_kilosort(probe) -> dict:
+    shanks = probe.shank_ids if probe.shank_ids is not None else [''] * probe.get_contact_count()     # with one shank there may be no numbers
     return {
         'chanMap': np.arange(probe.get_contact_count(), dtype=int),
         'xc': probe.contact_positions[:, 0].astype('float32'),
         'yc': probe.contact_positions[:, 1].astype('float32'),
-        'kcoords': probe.shank_ids.astype('float32'),
+        'kcoords': np.array([int(k or 0) for k in shanks], dtype='float32'),
         'n_chan': probe.get_contact_count(),
     }
 

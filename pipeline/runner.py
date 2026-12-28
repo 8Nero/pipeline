@@ -28,7 +28,7 @@ from threading import Thread
 
 from loguru import logger
 
-from .utils import (add_choice, check_sessions, columns, load_config, patiently, probe_label, read_record, setup_logger,
+from .utils import (add_choice, check_config, columns, load_config, patiently, probe_label, read_record, setup_logger,
                     setup_pipeline, timestamp, write_record)
 
 PATIENCE = 5        # seconds for a server to answer
@@ -118,7 +118,7 @@ def add(config_path: str, only: list[str] | None = None, probes: list[str] | Non
     from .run_script import choose      # takes seconds to import, so it is not at the top
 
     config = with_again(load_config(config_path), again)
-    check_sessions(config)
+    check_config(config)
     jobs = choose(config, only, probes)
     if config.get('copy_mode') == 'prompt' and any(step == 'copy' for step, name in jobs):
         raise ValueError("Nobody is there to answer copy_mode: 'prompt'. Use 'newer', 'all' or 'skip-all'")

@@ -1,0 +1,29 @@
+name: Tests
+
+on: push
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: '3.12'
+      # The locked versions, but without torch and Kilosort: they take gigabytes, and the tests have a stand-in
+      - name: Install
+        run: |
+          uv venv
+          uv export --locked --no-emit-project --prune torch --prune kilosort --output-file "$RUNNER_TEMP/requirements.txt" --quiet
+          uv pip install -r "$RUNNER_TEMP/requirements.txt"
+          uv pip install --no-deps -e . pytest iniconfig pluggy
+      - name: Test
+        run: uv run --no-sync pytest -W ignore

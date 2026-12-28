@@ -33,7 +33,6 @@ dev = [
 pipe = "pipeline.run_script:main"
 runner = "pipeline.runner:main"
 gui = "pipeline.gui:main"
-sort = "pipeline.sort:main"
 
 [build-system]
 requires = ["hatchling"]
