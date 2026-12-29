@@ -2,6 +2,7 @@
 
     progress(step, name, config, printed)   the phases of a running job, in which one it is, and how much of it is done
     job_log(step, name, config)             the last lines of the log of a job
+    run_log(config)                         the last lines of the log of the latest run
     earlier(outputs)                        how long the jobs of earlier runs took
     takes(step, name, config, before)       how long a job takes, going by those
     time_left(jobs, words, ...)             seconds until a run is over
@@ -198,14 +199,17 @@ def copy_share(name: str, config: dict) -> float | None:
 
 # ── The log of one job ────────────────────────────────────────
 
+def plain_error(message: str) -> str:
+    """Of a traceback only the error."""
+    first, *rest = message.split('\n')
+    return '\n'.join([first.strip(), *[line for line in rest if re.match(r'(?!Traceback|During handling|The above)\S', line)]])
+
 def job_log(step: str, name: str, config: dict, last: int = 300) -> list[tuple[str, str, bool]]:
     """The last lines of the log of a job: the time, the text, and whether it is an error. For a sort with those of Kilosort."""
     lines, run = [], last_run(step, name, config)
 
     def add(time, level, message):
-        first, *rest = message.split('\n')
-        rest = [line for line in rest if re.match(r'(?!Traceback|During handling|The above)\S', line)]    # of a traceback only the error
-        text = '\n'.join([first.strip(), *rest] if level in ('ERROR', 'CRITICAL') else [first.strip()])
+        text = plain_error(message) if level in ('ERROR', 'CRITICAL') else message.split('\n')[0].strip()
         if not lines or lines[-1][1].lower() != text.lower():       # the list at the end of a run says it again
             lines.append((time.split()[1][:5], text, level in ('ERROR', 'CRITICAL')))
 
@@ -222,6 +226,17 @@ def job_log(step: str, name: str, config: dict, last: int = 300) -> list[tuple[s
             add(time, level, message)
         if message.startswith('Running Kilosort'):
             add_kilosort()
+    return lines[-last:]
+
+
+def run_log(config: dict, last: int = 200) -> list[tuple[str, str, str, str, bool]]:
+    """The last lines of the log of the latest run: the time, the probe, the step, the text, and whether it is an error."""
+    files = [file for file in (config['local_output'] / 'logs').glob('*.log') if file.name.startswith(config['run_name'] + '_')]
+    lines = []
+    for time, level, step, probe, message in entries(text_of(max(files)), ENTRY) if files else []:
+        if level != 'DEBUG' and not NOISE.fullmatch(message):
+            lines.append((time.split()[1], probe, step, plain_error(message) if level in ('ERROR', 'CRITICAL') else message.strip().split('\n')[0],
+                          level in ('ERROR', 'CRITICAL')))
     return lines[-last:]
 
 

@@ -6,7 +6,7 @@
 It opens in the browser of this computer, and nobody can reach it from outside. The runs do not need it: they go on when
 the page or this window is closed.
 
-look.py finds out how a run is, board.py and panels.py draw it, and draw.py brings the drawing onto the screen.
+look.py finds out how a run is. tree.py, board.py and panels.py draw it, and draw.py brings the drawing onto the screen.
 """
 import argparse
 import asyncio
@@ -31,12 +31,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import runner
 from ..status import ONLY_THERE
 from ..utils import ADC, read_record, setup_logger, write_record
-from . import board, configs, look, panels
+from . import board, configs, look, panels, tree
 from .draw import draw, tag
 
 HERE = Path(__file__).parent
 FULL = 30           # seconds until everything is compared again, also if no status file has changed
 PATIENCE = 5        # seconds until the page goes on without a server that does not answer
+SEVERAL = 3         # seconds until the list of sessions is read again
 SELDOM = ('copied', 'disk', 'moment', 'inputs')     # read from the server, so not again every second
 
 # Threads of their own, so that a server that does not answer cannot stop the line, or the Stop button
@@ -113,9 +114,15 @@ class Page:
         self.path = path                # the config on the screen, None for a new session
         self.run, self.line, self.runs = None, [], None     # runs: None until they are read
         self.open = {'probe': None, 'moment': None, 'step': None}
-        self.zoom, self.face = 4, None
-        self.lying = memory().get('lying', False)     # whether a probe lies below the board, or stands on the right
-        self.listing = self.adding = False
+        self.zoom = 4
+        self.view = 'run'               # the tab, as long as a session is open
+        self.last = path                # the session to go back to from a new one
+        self.folded = set()             # what is folded in the tree
+        self.docked = memory().get('docked', True)     # whether the log below the plots is open
+        self.only_wrong = False         # whether the tab with the logs shows only errors
+        self.lying = memory().get('lying', False)     # whether a probe lies below the plots, or stands on the right
+        self.adding = False             # whether the tree shows recordings that could be added
+        self.listed, self.listing = 0, False       # when the list of sessions was read, and whether it is being read
         self.asks = None                # what needs a second click
         self.ripe = True                # whether a click can be meant for the question, and not for what was there before
         self.busy = ''                  # what it is doing for you just now
@@ -154,8 +161,8 @@ class Page:
         if self.run:
             look.stand(self.run, self.line)
         work = {'run': self.read} if self.path else {}
-        if self.listing or not self.path:
-            work['list'] = self.read_list
+        if self.runs is None or self.seen is None or time.monotonic() - self.listed > SEVERAL:
+            self.soon(self.read_list())     # nobody waits for it, because one of them can be on a slow server
         if (self.adding or not self.path) and (self.fresh is None or self.waited % 10 == 0):
             work['fresh'] = self.read_fresh
         await self.together(work)
@@ -183,7 +190,18 @@ class Page:
                    for (turn, key), (_, since) in self.going.items())
 
     async def read_list(self) -> None:
-        self.runs = await aside(RESULTS, lambda: [look.glance(file, self.line) for file in configs.find(Path.cwd())])
+        """All sessions for the tree. The new ones come first, and the others stay where they are, also if their config changes."""
+        if self.listing:
+            return
+        self.listing, before = True, [run.path for run in self.runs or []]
+        try:
+            found = await aside(RESULTS, lambda: [look.glance(file, self.line) for file in configs.find(Path.cwd())])
+        finally:
+            self.listing = False
+        first, self.listed = self.runs is None, time.monotonic()
+        self.runs = sorted(found, key=lambda run: before.index(run.path) if run.path in before else -1)
+        if first:       # later the next second brings it, or it could show a run that has ended with jobs that still run
+            self.paint()
 
     async def read_fresh(self) -> None:
         turn, found = self.turn, await aside(RESULTS, self.others, self.run if self.path else None, self.raw)
@@ -242,6 +260,8 @@ class Page:
             if mine and there not in run.jobs:      # the probe of the open step was left out, or the step was off
                 probe = self.open['probe'] if self.open['probe'] in mine else mine[0]
                 self.open |= {'step': (there[0], probe), 'probe': self.open['probe'] and probe}
+            elif self.open['step'] and there not in run.jobs:       # it is off now
+                self.open['step'] = None
         if self.asks and self.asks[0] == 'replace' and self.asks[1] != self.in_the_way(run):
             self.asks = None                # you have changed the config meanwhile, in another window or in an editor
 
@@ -279,19 +299,21 @@ class Page:
         if self.root.is_deleted:
             return
         self.wanted.clear()
-        if self.run:
-            below = [board.board(self), *panels.below(self), panels.beside(self)]
-        elif self.path:
-            below = [tag('section.board', tag('div.start', tag('p.wrong', self.trouble) if self.trouble else tag('p.note', 'Reading …')))]
+        style, reading = '', tag('section.board', tag('div.start', tag('p.wrong', self.trouble) if self.trouble else tag('p.note', 'Reading …')))
+        if self.tab == 'create':
+            parts = [board.preview(self), tag('aside', board.session_panel(self))]
+        elif not self.run:
+            parts = [reading]
+        elif self.tab == 'settings':
+            parts = panels.settings_page(self)
+        elif self.tab == 'logs':
+            parts = panels.logs_page(self)
         else:
-            below = board.new_session(self)
+            parts = [tag('div.mid', board.board(self), *panels.below(self)), panels.beside(self)]
+            style = f'--flat:{panels.flat(self)}px'
         says = self.message or ('Waiting for the server …' if self.late else '')
         toast = tag(f'p.toast{".bad" if self.wrong and self.message else ""}', says, role='status', key='toast') if says else None
-        content = [board.top(self), *below, toast]
-        needs = ''
-        if self.run:        # the plots leave room for the panels below them
-            needs = f'--n:{len(self.run.probes) - (ADC in self.run.probes)};--lanes:{len(look.used(self.run)) + 1};--flat:{panels.flat(self)}px'
-        draw(self.root, [tag('main.run' if self.run or not self.path else 'main', *content, style=needs)])
+        draw(self.root, [tag(f'main.page.{self.tab}', board.top(self), board.tabs(self), tree.tree(self), *parts, toast, style=style)])
 
     # ── Small steps ──────────────────────────────────────────
 
@@ -332,9 +354,9 @@ class Page:
             return worked
 
     def escape(self, _) -> None:
-        """The Escape key closes what you opened: first a question or a list, then the panels."""
-        if self.asks or self.listing or self.adding:
-            self.asks, self.listing, self.adding = None, False, False
+        """The Escape key closes what you opened: first a question or the recordings to add, then the panels."""
+        if self.asks or self.adding:
+            self.asks, self.adding = None, False
         else:
             self.open = dict.fromkeys(self.open)
         self.paint()
@@ -343,9 +365,8 @@ class Page:
         """Another session, or None for a new one."""
         self.path, self.run, self.seen, self.trouble, self.turn = path, None, None, '', self.turn + 1
         self.known, self.past, self.future, self.asks = {}, [], [], None
-        self.listing = self.adding = False
+        self.adding, self.last = False, path or self.last
         self.fresh, self.open = None, dict.fromkeys(self.open)
-        self.picked, self.called, self.places, self.unfit = set(), '', {}, {}
         self.name_it()
         self.paint()
         self.soon(self.tick())
@@ -355,10 +376,35 @@ class Page:
         with self.root:     # the button that was pressed can be gone by now
             ui.navigate.history.replace(f'/?run={quote(self.path.name)}' if self.path else '/')
 
-    def open_list(self, _=None) -> None:
-        self.listing = not self.listing
+    # ── The tabs and the tree ────────────────────────────────
+
+    @property
+    def tab(self) -> str:
+        return self.view if self.path else 'create'
+
+    def go_to(self, tab: str) -> None:
+        """Another tab. From a new session, back to the one that was open before."""
+        if tab == 'create':
+            return self.show(None) if self.path else None
+        self.view = tab
+        if self.path is None:
+            if self.runs is not None and self.last not in (there := [run.path for run in self.runs]):
+                self.last = next(iter(there), None)
+            return self.show(self.last) if self.last else None
         self.paint()
-        self.soon(self.tick())
+
+    def fold(self, key: str) -> None:
+        self.folded ^= {key}
+        self.paint()
+
+    def fold_log(self, _=None) -> None:
+        self.docked = not self.docked
+        remember(docked=self.docked)
+        self.paint()
+
+    def set_wrong(self, only: bool) -> None:
+        self.only_wrong = only
+        self.paint()
 
     def ask(self, what) -> None:
         self.asks, self.ripe = what, False
@@ -375,11 +421,15 @@ class Page:
         self.open[kind] = None
         self.paint()
 
+    def close_all(self) -> None:
+        """Pick the session itself."""
+        self.open, self.asks = dict.fromkeys(self.open), None
+        self.paint()
+
     def open_probe(self, probe: str) -> None:
-        self.open['probe'] = None if self.open['probe'] == probe else probe
-        there = self.open['step']
-        if self.open['probe'] and there and there[1] and there[1] != probe:     # both panels are about the same probe. The ADC has no sort
-            self.open['step'], self.asks = (there[0], probe) if (there[0], probe) in self.run.jobs else None, None
+        self.view = 'run'
+        self.open |= {'probe': probe, 'step': None}
+        self.asks = None
         self.paint()
 
     def turn_probe(self, _=None) -> None:
@@ -391,6 +441,7 @@ class Page:
 
     def open_moment(self, path: str, at: float) -> None:
         """at: seconds from the start of the recording"""
+        self.view = 'run'
         self.open['moment'] = path, round(at, 6)
         self.paint()
 
@@ -404,45 +455,17 @@ class Page:
         self.zoom = zoom
         self.paint()
 
-    def open_step(self, step: str, probe: str | None = None) -> None:
-        """The header of a step opens it for the probe that needs you most, a cell for its own probe."""
-        there = self.open['step']
-        if probe is None:
-            if there and there[0] == step:
-                return self.close('step')
-            jobs = {name: job for (one, name), job in self.run.jobs.items() if one == step}
-            order = ['running', 'failed', 'out of date', 'stopped', 'done']
-            probe = min(jobs, key=lambda name: (order.index(jobs[name].state) if jobs[name].state in order else 9,
-                                                name != self.open['probe'], name == ADC), default='')
-        if not there or there[0] != step:
-            self.face = None
-        self.open['step'], self.asks = (step, probe), None
-        if self.open['probe'] and probe:
-            self.open['probe'] = probe
+    def open_step(self, step: str, probe: str) -> None:
+        """What a job has made, or its log if that is what you are looking at. A sort is about the units on the probe, so both show."""
+        self.view = 'logs' if self.view == 'logs' else 'run'
+        self.open |= {'step': (step, probe), 'probe': probe if step == 'sort' else None}
+        self.folded -= {'root', str(self.path), f'probe {probe}'}
+        self.asks = None
         self.paint()
-
-    def open_settings(self, step: str) -> None:
-        if (self.open['step'] or ('',))[0] != step:
-            self.open_step(step)
-        self.set_face('settings')
-
-    def set_face(self, face: str) -> None:
-        self.face = face
-        self.paint()
-
-    def face_of(self, step: str, job) -> str:
-        """Which side of a step shows: the one you chose, or else what fits: the settings before it runs, the log of a failure."""
-        began = bool(job and job.state)
-        if self.face == 'settings' and step in panels.SETTINGS or self.face in ('result', 'log') and began:
-            return self.face
-        if not began:
-            return 'settings' if step in panels.SETTINGS else 'result'
-        return 'log' if job.state == 'failed' else 'result'
 
     def next_problem(self, _) -> None:
         cells = [(step, probe) for step, probe, _ in self.run.problems]
         here = cells.index(self.open['step']) + 1 if self.open['step'] in cells else 0
-        self.face = None
         self.open_step(*cells[here % len(cells)])
 
     async def open_path(self, path: Path) -> None:
@@ -643,8 +666,11 @@ class Page:
         self.making = True
         worked = await self.do('Creating', go)
         self.making = False
-        if worked and self.path is None:        # or else you have opened another one meanwhile
-            self.show(made[0])
+        if worked:
+            self.picked, self.called, self.places, self.unfit = set(), '', {}, {}
+            if self.path is None:       # or else you have opened another one meanwhile
+                self.view = 'run'
+                self.show(made[0])
 
     async def forget(self, path: Path) -> None:
         """Take a session off the list. Its results stay, and so does what was set up, in a folder next to the others."""

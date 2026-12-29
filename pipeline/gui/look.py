@@ -678,3 +678,7 @@ def copied(run: Run, name: str) -> int | None:
 @asked
 def log(run: Run, step: str, name: str) -> list:
     return progress.job_log(step, name, run.config)
+
+@asked
+def run_log(run: Run) -> list:
+    return progress.run_log(run.config)

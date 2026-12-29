@@ -7,6 +7,27 @@ document.addEventListener('keydown', e => e.key === 'Escape' && emitEvent('escap
 // Not those that move a recording: they are where a plot was before the panel opened
 document.addEventListener('click', e => e.detail > 1 && !e.target.closest('.when, .back, .need') && e.stopImmediatePropagation(), true)
 
+// The arrow keys go through the tree: up and down to the next row, right and left to open and fold.
+document.addEventListener('keydown', e => {
+  const row = e.target.closest?.('.tree .row')
+  if (!row || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey) return
+  e.preventDefault()
+  const main = row => [...row.querySelectorAll('button:not(.twist, .sw, :disabled)')].pop() ?? row.querySelector('button:not(:disabled)')
+  const twist = row.querySelector('button.twist'), open = twist?.getAttribute('aria-expanded') === 'true'
+  if (e.key === 'ArrowRight' && twist && !open || e.key === 'ArrowLeft' && open) return twist.click()
+  const rows = [...row.closest('.tree').querySelectorAll('.row')].filter(main), at = rows.indexOf(row)
+  const next = e.key === 'ArrowLeft' ? row.closest('ul').closest('li')?.querySelector('.row') : rows[at + (e.key === 'ArrowUp' ? -1 : 1)]
+  if (next) main(next)?.focus()
+})
+
+// The open session can be far down in a long list
+const seen = setInterval(() => {
+  const here = document.querySelector('.tree .open')
+  if (!here) return
+  clearInterval(seen)
+  here.scrollIntoView({block: 'nearest'})
+}, 200)
+
 // A line under the pointer with the time, and the value of every plot at that time.
 const line = document.createElement('div')
 line.className = 'cross'
@@ -32,7 +53,7 @@ document.addEventListener('pointermove', e => {
   if (!rec?.dataset.seconds) return
   line.replaceChildren()
   const box = rec.getBoundingClientRect(), at = Math.min(1, Math.max(0, (e.clientX - box.left) / box.width))
-  const top = rec.querySelector('.st').getBoundingClientRect().top - 8
+  const top = rec.querySelector('.st').getBoundingClientRect().top
   const s = Math.floor(+rec.dataset.start + at * rec.dataset.seconds)
   write(`${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`, -22)
   for (const plot of rec.querySelectorAll('.st[data-top]')) {
@@ -41,7 +62,7 @@ document.addEventListener('pointermove', e => {
     const value = +high - downAt(path, at * 1000) * (high - low)
     write(`${low < 0 && value >= 0 ? '+' : ''}${value.toFixed(unit === 'ms' ? 2 : 0).replace('-', '−')} ${unit}`, place.bottom - top - 24)
   }
-  line.style.cssText = `left:${e.clientX}px;top:${top}px;height:${box.bottom - top}px`
+  line.style.cssText = `left:${e.clientX}px;top:${top}px;height:${Math.min(box.bottom, rec.closest('.board').getBoundingClientRect().bottom) - top}px`
   line.classList.toggle('left', e.clientX > innerWidth - 90)
   document.body.append(line)
 })

@@ -86,11 +86,13 @@ class Window:
         """Press a button, once it is there and can be pressed."""
         button = await self.until(lambda: [one for one in self.find(words, kind, **props) if not one.props.get('disabled')][-1], seconds)
         self.event(button, 'click', .5)
+        await asyncio.sleep(.01)        # no hand is faster, and what it starts knows which session is open
 
     async def type(self, label: str, text: str):
         """Type into the text field with this label."""
         fields = lambda: self.find(label, 'input') + [one for around in self.find(label, 'label') for one in around.default_slot.children if one.tag == 'input']
         self.event((await self.until(fields))[0], 'change', text)
+        await asyncio.sleep(.01)
 
     def event(self, element, name: str, value):
         for listener in list(element._event_listeners.values()):
@@ -98,7 +100,7 @@ class Window:
                 handle_event(listener.handler, GenericEventArguments(sender=element, client=self.user.client, args=value))
 
     def cell(self, probe: str, step: str) -> str:
-        return self.words(self.find(f'{probe}, {step}:', 'button.cell')[0])
+        return ' '.join(self.words(part) for part in self.find(f'{probe}, {step}:', 'button.cell')[0].default_slot.children if 'says' in part.classes)
 
 
 def on_page(folder, steps, address='/'):
@@ -129,12 +131,12 @@ def says(folder) -> dict:
 def test_a_finished_run(finished):
     async def steps(window):
         await window.see('All done')
-        assert window.cell('ProbeA', 'sort') == '2' and window.cell('ProbeB', 'sync').endswith('µs')
+        assert window.cell('ProbeA', 'sort') == '2 good' and window.cell('ProbeB', 'sync').endswith('µs')
         assert not any(window.cell(probe, step) for probe, step in (('ProbeA', 'join'), ('ProbeA', 'align'), ('ProbeA', 'copy'), ('ADC', 'sync')))
-        assert window.words((await window.see('Sort', 'button.sh'))) == 'Sort good units' and window.words(window.find('Join', 'button.sh')[0]) == 'Join'
         assert [window.words(one) for one in window.find('', 'button.rh')] == ['0 8 s', '1 8 s']
         await window.see('Spikes')
         await window.see('Results', 'section.mod.session')
+        await window.see('All jobs done', 'div.log')         # nothing is picked, so it is that of the whole run
 
         # Every panel, from every side
         await window.click('ProbeA', 'button.nm')
@@ -153,26 +155,21 @@ def test_a_finished_run(finished):
         for step in STEPS:
             await window.click(f'ProbeA, {step}: done')
             await window.see(shows[step], 'section.mod.step')
-            await window.click('Log', 'button')
+            await window.see(f'ProbeA {step}', 'section.mod.dock')
             await window.see('Done in', 'div.log')
-            if step in ('join', 'sort', 'copy'):
-                await window.click('Settings', 'button')
-                await window.see('All probes')
             await window.click('Close', 'button', title='Close')
         assert not window.find('cannot be') and not window.find('unreadable')
 
-        # A step and a probe that are open together are about the same probe
+        # A sort is about the units on its probe, so both show. All else is about one thing
         titles = lambda: [one.props['aria-label'] for one in window.find('', 'section.mod')]
-        await window.click('Close', 'button', title='Close')        # the moment
-        await window.click('ADC', 'button.nm')
+        await window.click('test', aria_current='true')         # the session itself, so everything else closes
+        await window.until(lambda: titles() == ['Log', 'Session'])
         await window.click('ProbeA, sort: done')
-        await window.until(lambda: titles() == ['ProbeA, Sort', 'ProbeA'])
+        await window.until(lambda: titles() == ['Log', 'ProbeA sort', 'ProbeA'])
         await window.click('ProbeB', 'button.nm')
-        await window.until(lambda: titles() == ['ProbeB, Sort', 'ProbeB'])
-        await window.click('ProbeA, align: done')
-        await window.until(lambda: titles() == ['ProbeA, Align', 'ProbeA'])
-        await window.click('ADC', 'button.nm')
-        await window.until(lambda: titles() == ['ADC'])
+        await window.until(lambda: titles() == ['Log', 'ProbeB'])
+        await window.click('ProbeB, align: done')
+        await window.until(lambda: titles() == ['Log', 'ProbeB align'])
     on_page(finished, steps)
 
 
@@ -241,29 +238,82 @@ def test_a_finished_run_with_a_problem_is_not_all_done(finished, monkeypatch):
 
 def test_a_probe_that_lies_on_its_side(finished):
     """Below the board there is room for its long side. The page remembers how you want it."""
-    below = lambda window: [one.props['aria-label'] for one in window.tags[0].default_slot.children if 'mod' in one.classes]
+    below = lambda window: [one.props['aria-label'] for one in window.find('', 'div.mid')[0].default_slot.children if 'mod' in one.classes]
 
     async def lay_it_down(window):
         await window.click('ProbeA', 'button.nm')
         await window.see('2 good of 4', 'probe-map')
-        assert below(window) == []
+        assert below(window) == ['Log']
         await window.click('Lay it down')
-        await window.until(lambda: below(window) == ['ProbeA'])
+        await window.until(lambda: below(window) == ['ProbeA', 'Log'])
         await window.click('ProbeB during 1')
-        await window.until(lambda: below(window) == ['1', 'ProbeA'])
+        await window.until(lambda: below(window) == ['1', 'ProbeA', 'Log'])
         await window.click('ADC', 'button.nm')      # its inputs have a time axis, so they stay as they are. The time is in the other panel
         await window.see('4 s', 'aside')
         assert not window.find('4 s at')
-        assert below(window) == ['1'] and not window.find('Lay it down') and not window.find('Put it on the right')
+        assert below(window) == ['1', 'Log'] and not window.find('Lay it down') and not window.find('Put it on the right')
 
     async def put_it_back(window):
         await window.click('ProbeB', 'button.nm')
-        await window.until(lambda: below(window) == ['ProbeB'])
+        await window.until(lambda: below(window) == ['ProbeB', 'Log'])
         await window.click('Put it on the right')
-        await window.until(lambda: below(window) == [])
+        await window.until(lambda: below(window) == ['Log'])
         await window.see('2 good of 4', 'probe-map')
     on_page(finished, lay_it_down)
     on_page(finished, put_it_back)
+
+
+def test_the_tree_and_the_tabs(finished, sessions):
+    """What is picked in the tree stays picked when you go to another tab, and every session keeps its place in the list."""
+    write_config(finished, sessions, run_name='other', remote_output=None).rename(finished / 'other.yaml')
+    write_config(finished, sessions)
+    record = finished / 'local' / 'test' / 'ProbeB' / 'status' / 'sync.json'
+    listed = lambda window: [window.words(one).split()[0] for one in window.find('', 'button.ses')]
+
+    async def steps(window):
+        tab = lambda: window.words(window.find('', 'button.tab', aria_current='page')[0])
+        await window.until(lambda: sorted(listed(window)) == ['other', 'test'] and window.find('All done'))
+        before = listed(window)
+
+        # Folding
+        assert len(window.find('', 'button.cell')) == 13
+        await window.click('Contents of ProbeB', 'button.twist')
+        assert len(window.find('', 'button.cell')) == 8 and window.find('ProbeB', 'button.nm')
+        await window.click('Contents of test', 'button.twist')
+        assert not window.find('', 'button.cell') and listed(window) == before
+
+        # The log of the whole run, of a step, and only the errors. A problem unfolds the tree
+        await window.click('Logs', 'button.tab')
+        await window.see('All jobs done', 'div.log')
+        await window.click('Errors')
+        await window.see('No errors.', 'div.log')
+        write_record(record, json.loads(record.read_text(encoding='utf-8')) | {'state': 'failed', 'error': 'ValueError: no pulses'})
+        await window.click('1 problem')
+        assert tab() == 'Logs' and window.find('ProbeB sync', 'h2') and window.find('ProbeB, sync: failed', 'button.cell', aria_pressed='true')
+        await window.click('All')
+        await window.see('Done in', 'div.log')
+        await window.click('Run', 'button.tab')
+        await window.see('no pulses', 'p.wrong')
+        await window.click('Fold the log')
+        assert not window.find('', 'div.log')
+
+        # To another session, a new one and back. A copy that is off leads to its setting
+        await window.click('other', aria_current='false')
+        await window.click('ProbeA', 'button.nm')
+        await window.click('copy off', 'button.cell')
+        assert tab() == 'Settings' and window.find('Folder for the copy', 'input')
+        await window.click('2500')
+        await window.until(lambda: load_config(finished / 'other.yaml')['target_fs'] == 2500)
+        await asyncio.sleep(page.SEVERAL + 2)
+        assert listed(window) == before
+        await window.click('Create', 'button.tab')
+        await window.see('New session', 'h1')
+        await window.click('Run', 'button.tab')
+        await window.see('other', 'h1')
+        assert tab() == 'Run' and not window.find('', 'div.log')
+        await window.click('Show the log')
+        await window.see('Nothing has run yet', 'div.log')
+    on_page(finished, steps, '/?run=config.yaml')
 
 
 def test_a_file_that_vanishes_while_it_is_read(finished, monkeypatch):
@@ -311,25 +361,22 @@ def test_change_undo_and_redo(tmp_path, sessions):
         # The settings
         await window.click('ProbeB', 'button.sw')
         await window.until(lambda: says(folder)['probe_filter'] == ['ProbeB'])
-        await window.click('Join', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.click('2500')
         await window.until(lambda: says(folder)['target_fs'] == 2500)
         await window.type('Folder for the results', str(tmp_path / 'nowhere'))
         await window.see('There is no folder', 'p.toast')
         await window.type('Folder for the results', f'"{tmp_path}"')        # as "Copy as path" in Windows gives it
         await window.until(lambda: says(folder)['local_output'] == str(tmp_path))
-        await window.click('Sort', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.click('Apart')
         await window.until(lambda: says(folder)['per_shank'] is True)
-        await window.click('Copy', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.type('Folder for the copy', '')
         await window.until(lambda: says(folder)['remote_output'] is None)
-        await window.click('ADC', 'button.nm')
-        titles = lambda: [window.words(one) for one in window.find('', 'h2')][-2:]
-        await window.until(lambda: titles() == ['Copy', 'ADC'])     # a step that is off is about no probe, so it stays open
+        await window.see('off', 'button.cell.none')
         await window.type('Folder for the copy', str(tmp_path))
         await window.see('ADC, copy:', 'button.cell')
-        assert titles() == ['Copy', 'ADC']
 
         # Someone else has changed the file
         text = (folder / 'config.yaml').read_text(encoding='utf-8') + '# mine\n'
@@ -352,19 +399,19 @@ def test_the_first_session(tmp_path, sessions):
         await window.click('recording_1', 'button.take')
         await window.see('Choose a folder for the results')
         assert [window.words(one) for one in window.find('', 'div.rh')] == ['recording_1 8 s']      # the board as it will be
-        assert [window.words(one) for one in window.find('', 'b.nm')] == ['ProbeA', 'ProbeB', 'ADC']
+        assert [window.words(one) for one in window.find('', 'div.chip')] == ['ProbeA', 'ProbeB', 'ADC']
         assert (await window.see('Create session', 'button')).props['disabled']
         await window.type('Results folder', str(results))
         await window.click('Create session')
         await window.see('Start', 'button.first-choice')
         config, = folder.iterdir()
         assert load_config(config)['session_paths'] == [sessions[1]] and load_config(config)['local_output'].parent == results.resolve()
-        await window.click('recording_1', aria_expanded='false')       # its name opens the list
+        await window.click('Settings', 'button.tab')
         await window.type('Name', 'a/b')
         await window.see('A name cannot have / in it', 'p.toast')
         await window.type('Name', 'Mouse 12')
         await window.until(lambda: load_config(config)['run_name'] == 'mouse_12')
-        await window.click('+ New session')
+        await window.click('Create', 'button.tab')
         await window.click('recording_0', 'button.take')
         await window.click('Create session')        # now without a word about folders
         await window.until(lambda: len([*folder.iterdir()]) == 2)
@@ -395,7 +442,7 @@ def test_nobody_has_to_see_a_config(tmp_path, sessions, monkeypatch):
         config = page.home() / 'mouse_12.yaml'
         assert load_config(config)['session_paths'] == sessions[:1] and load_config(config)['local_output'].parent == results.resolve()
 
-        await window.click('mouse_12', aria_expanded='false')
+        await window.click('Settings', 'button.tab')
         await window.see('Remove from the list')
         assert not window.find('.yaml') and not window.find('onfig')
         await window.click('Start', 'button.first-choice')
@@ -419,8 +466,7 @@ def test_a_new_session_beside_a_broken_config(tmp_path, sessions, monkeypatch):
 
     async def steps(window):
         await window.see('needs single quotes', 'p.wrong')
-        await window.click('broken', aria_expanded='false')
-        await window.click('+ New session')
+        await window.click('Create', 'button.tab')
         monkeypatch.setattr(page.configs, 'wrong_folder', lambda path: 'away' in path and answer.wait(60) and 'no answer' or real(path))
         await window.type('Recordings folder', str(tmp_path / 'away'))
         await asyncio.sleep(.2)
@@ -438,8 +484,7 @@ def test_a_new_session_beside_a_broken_config(tmp_path, sessions, monkeypatch):
         # Only the broken one is left, so it asks for the folders
         for file in (new, folder / 'good.yaml'):
             file.unlink()
-        await window.click('recording_1', aria_expanded='false')
-        await window.click('+ New session')
+        await window.click('Create', 'button.tab')
         await window.type('Results folder', str(tmp_path / 'nowhere'))
         await window.click('recording_0', 'button.take')
         await window.see('There is no folder', 'p.wrong')
@@ -460,7 +505,7 @@ def test_two_sessions_never_share_their_results(tmp_path, sessions):
     before = (folder / 'two.yaml').read_bytes()
 
     async def steps(window):
-        await window.click('two', aria_expanded='false')
+        await window.click('Settings', 'button.tab')
         for name, why in (('One', 'Another session is called one'), ('old', 'There are results called old')):
             await window.type('Name', name)
             await window.see(why, 'p.toast')
@@ -501,12 +546,13 @@ def test_start_stop_and_go_on(tmp_path, sessions, monkeypatch):
         await window.see('Running since', 'p.news')
         await window.click('ProbeA, sort: running')
         await window.see('Drift correction', 'li')
+        await window.see('Computing drift correction', 'div.log')
         assert [window.cell('ProbeA', step) for step in ('align', 'copy')] == ['', ''] and window.find('waiting, after sort', 'button.cell.wait')
         for step, probe in (('sync', 'ProbeA'), ('join', 'ADC'), ('sort', 'ProbeA'), ('align', 'ProbeA'), ('copy', 'ADC')):
             await window.click(f'{probe}, {step}:')
-            await window.see(step.capitalize(), 'section.mod.step')
+            await window.see(step, 'section.mod.step')
         await window.click('ProbeA, sort: running')
-        await window.click('Settings', 'button')
+        await window.click('Settings', 'button.tab')
         await window.see('Locked while it runs')
         assert all(one.props.get('disabled') for one in window.find('', 'button', aria_pressed='false') if window.words(one) in ('Together', 'Apart'))
         await window.click('Stop')
@@ -564,17 +610,17 @@ def test_an_answer_counts_only_for_what_was_asked(finished, sessions, monkeypatc
         await window.click('Undo')
         await window.see('All done')
         assert not window.find('Replace the sort')
-        await window.click('test', aria_expanded='false')
-        await window.see('New session', 'div.runs')
-        assert not window.find('Name')      # there are results in a folder with this name, so it stays
+        await window.click('Settings', 'button.tab')
+        await window.see('Name', 'section.part')
+        assert not window.find('Name', 'input')      # there are results in a folder with this name, so it stays
         shutil.rmtree(finished / 'local' / 'test')
         await asyncio.sleep(3)
-        assert not window.find('Name')      # also if they are only on the server
+        assert not window.find('Name', 'input')      # also if they are only on the server
 
         shutil.move(finished / 'remote' / 'test', finished / 'moved')
-        field = (await window.see('Name', 'label')).default_slot.children[-1]
+        field = await window.see('Name', 'input')
         shutil.move(finished / 'moved', finished / 'remote' / 'test')
-        await window.until(lambda: not window.find('Name'))
+        await window.until(lambda: not window.find('Name', 'input'))
         await field.shown.on['change']('another')       # typed just before the page knew
         await window.see('so this session keeps its name')
         assert says(finished)['run_name'] == 'Test' and runner.line() == []
@@ -656,8 +702,7 @@ def test_a_run_that_does_not_get_to_its_first_step(tmp_path, sessions):
         await window.until(lambda: runner.line()[0]['state'] == 'failed', 60)
         (tmp_path / 'away').rename(raw)
         await window.see('The last run failed Sessions not found')
-        await window.click('test', aria_expanded='false')
-        await window.see('failed', 'div.ses')
+        await window.see('failed', 'button.ses')
     on_page(folder, steps)
 
 
@@ -696,14 +741,13 @@ def test_a_click_belongs_to_the_session_where_it_was_made(tmp_path, sessions, mo
     monkeypatch.setattr(page.look, 'look', lambda *args: time.sleep(.5) or slow(*args))
 
     async def steps(window):
-        await window.click('Join', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.click('2500')
         await window.click('ProbeB', 'button.sw')
         await window.click('Start')
-        await window.click('first', aria_expanded='false')
         await window.click('second', aria_current='false')
         await window.until(lambda: runner.line())
-        await window.see('second', aria_expanded='false')
+        await window.see('second', 'h1')
         first = load_config(folder / 'first.yaml')
         assert first['target_fs'] == 2500 and first['probe_filter'] == ['ProbeB'] and [run['name'] for run in runner.line()] == ['first']
         assert (folder / 'second.yaml').read_text(encoding='utf-8') == texts[0]
@@ -723,12 +767,11 @@ def test_a_folder_that_takes_a_moment_to_answer(tmp_path, sessions, monkeypatch)
     to = lambda name: load_config(folder / f'{name}.yaml')['remote_output'].parent.name
 
     async def steps(window):
-        await window.click('Copy', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.type('Folder for the copy', str(tmp_path / 'one'))
-        await window.click('first', aria_expanded='false')
         await window.click('second', aria_current='false')
         await window.until(lambda: to('first') == 'one')
-        await window.click('Copy', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.type('Folder for the copy', str(tmp_path / 'nowhere'))
         await window.click('Start')
         await window.see('There is no folder', 'p.toast')
@@ -752,11 +795,10 @@ def test_every_session_waits_only_for_its_own_folder(tmp_path, sessions, monkeyp
 
     async def steps(window):
         try:
-            await window.click('Copy', 'button.sh')
+            await window.click('Settings', 'button.tab')
             await window.type('Folder for the copy', str(tmp_path / 'away'))
             await window.click('Start')
             await window.see('Starting', 'p.news')
-            await window.click('first', aria_expanded='false')
             await window.click('second', aria_current='false')
             await window.click('Start')
             await window.see('Running since', 'p.news')
@@ -777,13 +819,13 @@ def test_no_start_without_your_last_change(tmp_path, sessions, monkeypatch):
     copies_to = lambda: load_config(config)['remote_output'].parent.name
 
     async def steps(window):
-        await window.click('Join', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.type('Folder for the results', '')
         await window.click('Start')
         await window.see('test did not start. local_output must be a whole path', 'p.toast')
 
         # The folder is refused at once, but the board needs longer
-        await window.click('Copy', 'button.sh')
+        await window.click('Settings', 'button.tab')
         monkeypatch.setattr(page.look, 'look', lambda *args: time.sleep(2) or slow(*args))
         await window.click('Leave out')
         await window.type('Folder for the copy', str(tmp_path / 'nowhere'))
@@ -795,7 +837,7 @@ def test_no_start_without_your_last_change(tmp_path, sessions, monkeypatch):
         # Also if another folder was right, and for a name
         monkeypatch.setattr(page.configs, 'wrong_folder', lambda path: 'one' in path and time.sleep(1.5) or real(path))
         await window.type('Folder for the copy', str(tmp_path / 'one'))
-        await window.click('Join', 'button.sh')
+        await window.click('Settings', 'button.tab')
         await window.type('Folder for the results', str(tmp_path / 'nowhere'))
         await window.click('Start')
         await window.until(lambda: copies_to() == 'one')
@@ -806,11 +848,10 @@ def test_no_start_without_your_last_change(tmp_path, sessions, monkeypatch):
         await window.click('1250')      # you leave the field with a click on another setting
         await asyncio.sleep(.5)
         assert says().startswith('There is no folder')
-        await window.click('test', aria_expanded='false')
         await window.type('Name', 'mouse12: day 3')
         await window.click('Start')
         await window.see('test did not start. A name cannot have : in it', 'p.toast')
-        await window.click('Copy', 'button.sh')
+        await window.click('Settings', 'button.tab')
         assert runner.line() == []
 
         # What you have typed last counts, also if it answers first
@@ -853,7 +894,6 @@ def test_you_open_another_session_before_the_first_has_started(finished, session
         await window.click('Leave out')
         await window.click('ProbeA, align: ')
         await window.see('ProbeA, sort: out of date', 'button.cell')
-        await window.click('test', aria_expanded='false')
         await window.see('other', aria_current='false')
         monkeypatch.setattr(page.look, 'look', lambda path, line: path.stem == 'a' and time.sleep(1.5) or slow(path, line))
         await window.click('ProbeB', 'button.sw')
@@ -861,14 +901,12 @@ def test_you_open_another_session_before_the_first_has_started(finished, session
         await window.see('test did not start, because a sort is in the way', 'p.toast')
         assert runner.line() == []
 
-        await window.click('other', aria_expanded='false')
         await window.click('test', aria_current='false')
         write_config(finished, sessions).replace(finished / 'a.yaml')
         await window.see('ProbeA, sort: done', 'button.cell')
         await window.click('', 'button.rh', title=sessions[0])
         await window.click('Leave out')
         await window.see('ProbeA, sort: out of date', 'button.cell')
-        await window.click('test', aria_expanded='false')
         await window.see('other', aria_current='false')
         await window.click('Undo')
         await click_and_go_on(window, 'Continue')
@@ -931,8 +969,8 @@ def test_you_leave_out_the_probe_that_is_open(finished, sessions, monkeypatch, s
         await window.see('left out', 'button.nm')
         await window.click('', 'button.rh', title=sessions[0])
         await window.see('Next pulse', 'button')
-        titles = ['ProbeA, Sort', 'ProbeA'] if step else ['ProbeB']
-        await window.until(lambda: [one.props['aria-label'] for one in window.find('', 'section.mod')][1:] == titles)
+        titles = ['ProbeA sort', 'ProbeA'] if step else ['ProbeB']
+        await window.until(lambda: [one.props['aria-label'] for one in window.find('', 'section.mod')][2:] == titles)
         answer.set()
         await window.see('2 good of 4' if step else '8 contacts', 'probe-map')
     on_page(finished, steps)
@@ -995,8 +1033,7 @@ def test_keep_both_waits_for_your_last_change(finished, sessions, monkeypatch):
         await window.see('All done')
         write_config(finished, sessions[:1])
         await window.see('ProbeB, sort: out of date', 'button.cell')
-        await window.click('Copy', 'button.sh')
-        await window.click('Settings')
+        await window.click('Settings', 'button.tab')
         await window.click('Continue')
         await window.until(lambda: not window.find('Keep both', 'button')[0].props.get('disabled'))
         monkeypatch.setattr(page.configs, 'wrong_folder', lambda path: time.sleep(1) or real(path))
@@ -1044,8 +1081,7 @@ def test_a_new_session_on_a_slow_server(finished, sessions, monkeypatch):
         await window.click('Keep both')
         await window.until(lambda: [run['name'] for run in runner.line()] == ['test_run2'])
         await window.click('ProbeB', 'button.sw', seconds=60)
-        await window.click('test_run2', aria_expanded='false')
-        await window.click('+ New session')
+        await window.click('Create', 'button.tab')
         await window.click('recording_1', 'button.take', seconds=60)
         await window.click('Create session', seconds=60)
         await window.until(lambda: len([*finished.glob('*.yaml')]) == 3)
@@ -1063,7 +1099,6 @@ def test_a_server_that_does_not_answer(tmp_path, sessions, monkeypatch):
     async def steps(window):
         try:
             await window.see('Waiting for the server', 'p.toast')
-            await window.click('bad', aria_expanded='false')
             await window.click('good', aria_current='false')
             await window.click('Start')
             await window.see('Stop')
@@ -1072,7 +1107,7 @@ def test_a_server_that_does_not_answer(tmp_path, sessions, monkeypatch):
         finally:
             answer.set()
         await asyncio.sleep(.5)
-        assert window.find('good', aria_expanded='false')
+        assert window.find('good', 'h1')
     on_page(folder, steps, '/?run=bad.yaml')
 
 

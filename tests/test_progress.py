@@ -200,6 +200,22 @@ def test_the_log_of_each_job(config, finished):
     assert [text for _, text, _ in progress.job_log('sort', 'ProbeA', config)] == texts['sort', 'ProbeA']       # not "Already done"
 
 
+def test_the_log_of_a_run(config, finished, sessions, monkeypatch):
+    """All jobs in the order in which they ran, but only those of the latest run."""
+    lines = progress.run_log(config, last=10000)
+    assert [(probe, step) for _, probe, step, text, _ in lines if text.startswith('Job ')][:2] == [('ADC', 'sync'), ('ProbeA', 'sync')]
+    assert lines[-1][3].startswith('Copied') and not any(wrong for *_, wrong in lines) and not any('---' in text or '===' in text for *_, text, _ in lines)
+    assert progress.run_log(config, last=3) == lines[-3:]
+
+    time.sleep(1.1)
+    monkeypatch.setenv('KILOSORT_FAILS_FOR', 'ProbeA')
+    assert pipe(write_config(finished, sessions, overwrite=True), '--only', 'sort') == 1
+    lines = progress.run_log(config)
+    assert {step for _, _, step, *_ in lines} & {'sync', 'join'} == set()
+    assert any(probe == 'ProbeA' and 'No spikes detected' in text for _, probe, _, text, wrong in lines if wrong)
+    assert progress.run_log({**config, 'run_name': 'other'}) == []
+
+
 def test_the_log_of_a_failed_sort(config, finished, sessions, monkeypatch):
     """Says once what went wrong, without the lines of code."""
     time.sleep(1.1)
