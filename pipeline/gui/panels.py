@@ -88,7 +88,7 @@ def session_panel(page):
     run, config = page.run, page.run.config
     seconds, taking_part = sum(one.seconds or 0 for one in run.sessions), [probe for probe in run.probes if probe not in run.off]
     done = sum(job.state == 'done' for job in run.jobs.values())
-    rows = [('State', STANDS.get(run.stands, run.stands)),
+    rows = [('State', tag('span.wrong', 'failed') if run.failed else STANDS.get(run.stands, run.stands)),
             ('Steps', f'{done} of {len(run.jobs)} done' if run.jobs else ''),
             ('Recordings', f'{len(run.sessions)}, {duration(seconds / 60)}' if seconds else str(len(run.sessions))),
             ('Probes', names(taking_part)),
@@ -388,7 +388,7 @@ def log(page) -> tuple:
     if page.only_wrong and page.tab == 'logs':
         lines = [line for line in lines if line[-1]]
     labels = {probe_label(probe): colour(run, probe) for probe in run.probes}
-    shown = [tag(f'div{".wrong" if wrong else ""}', tag('time', time), tag('b', probe, style=labels.get(probe, '')) if not there else None,
+    shown = [tag(f'div{".wrong" if wrong else ""}', tag('time', time), tag('b', probe if probe in labels else '', style=labels.get(probe, '')) if not there else None,
                  tag('i', step) if not there else None, tag('span', text)) for time, probe, step, text, wrong in lines]
     if not shown:
         shown = [tag('div.none', '…' if found is None else 'No errors.' if found else 'Nothing has run yet.')]

@@ -292,13 +292,17 @@ def test_the_tree_and_the_tabs(finished, sessions):
         assert tab() == 'Logs' and window.find('ProbeB sync', 'h2') and window.find('ProbeB, sync: failed', 'button.cell', aria_pressed='true')
         await window.click('All')
         await window.see('Done in', 'div.log')
+        await window.see('failed', 'small.wrong')       # the line knows nothing of it, because the run was started in a terminal
         await window.click('Run', 'button.tab')
         await window.see('no pulses', 'p.wrong')
         await window.click('Fold the log')
         assert not window.find('', 'div.log')
 
-        # To another session, a new one and back. A copy that is off leads to its setting
+        # To another session, a new one and back. In the list, the failed one says so as well. A copy that is off leads to its setting
+        await window.click('test', 'button.ses')
+        await window.see('State failed', 'section.session')
         await window.click('other', aria_current='false')
+        await window.see('test failed', 'button.ses', aria_current='false')
         await window.click('ProbeA', 'button.nm')
         await window.click('copy off', 'button.cell')
         assert tab() == 'Settings' and window.find('Folder for the copy', 'input')
@@ -396,6 +400,7 @@ def test_the_first_session(tmp_path, sessions):
         await window.see('Choose the folder with your recordings')
         await window.type('Recordings folder', str(Path(sessions[0]).parent))
         await window.see('Choose your recordings')
+        await window.see('Example', 'div.rh')
         await window.click('recording_1', 'button.take')
         await window.see('Choose a folder for the results')
         assert [window.words(one) for one in window.find('', 'div.rh')] == ['recording_1 8 s']      # the board as it will be
@@ -413,7 +418,13 @@ def test_the_first_session(tmp_path, sessions):
         await window.until(lambda: load_config(config)['run_name'] == 'mouse_12')
         await window.click('Create', 'button.tab')
         await window.click('recording_0', 'button.take')
+        await window.type('Name', 'Mouse 12')
+        await window.see('There is a mouse_12 already, so this one will be mouse_12_run2.', 'p.note')
+        await window.type('Name', 'Mouse 13')
+        await window.until(lambda: not window.find('already', 'p.note'))
+        await window.type('Name', 'Mouse 12')
         await window.click('Create session')        # now without a word about folders
+        await window.until(lambda: load_config(folder / 'mouse_12_run2.yaml'))
         await window.until(lambda: len([*folder.iterdir()]) == 2)
     on_page(folder, steps)
 

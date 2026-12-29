@@ -20,6 +20,26 @@ document.addEventListener('keydown', e => {
   if (next) main(next)?.focus()
 })
 
+// What has the keyboard can vanish, for example when you close a panel. Then the browser would go back to the top of the page. So go to
+// what opened it, or to the open session. A text field can also be a new one with the same label, see typed_over() in draw.py.
+let keys = false, last = null, opener = null
+document.addEventListener('keydown', () => keys = true, true)
+document.addEventListener('pointerdown', () => keys = false, true)
+document.addEventListener('focusin', e => last = e.target)
+document.addEventListener('click', e => {
+  const button = e.target.closest?.('button')
+  if (button && !button.closest('.mod')) opener = button
+}, true)
+new MutationObserver(() => {
+  if (!last || last.isConnected) return
+  const gone = last
+  last = null
+  if (!keys || document.activeElement !== document.body) return
+  const again = gone.matches('input') && [...document.querySelectorAll('input')].find(one => one.ariaLabel === gone.ariaLabel)
+  const next = again || (opener?.isConnected ? opener : document.querySelector('.tree .ses[aria-current=true], .tab[aria-current=page]'))
+  next?.focus()
+}).observe(document.body, {childList: true, subtree: true})
+
 // The open session can be far down in a long list
 const seen = setInterval(() => {
   const here = document.querySelector('.tree .open')

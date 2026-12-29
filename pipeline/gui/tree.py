@@ -49,10 +49,11 @@ def session(page, path: Path, seen):
     """seen: what look.glance() has found. More is known about the open session."""
     here = path == page.path
     run = page.run if here and page.run else seen
-    state = run.stands if run and run.stands in STATES else 'failed' if here and seen and seen.stands == 'failed' and run.stands != 'done' else ''
+    state = run.stands if run and run.stands in STATES else \
+        'failed' if run and (run.failed or here and seen and seen.stands == 'failed' and run.stands != 'done') else ''
     recorded = configs.day_of(run.config['session_paths'][0]) if run and run.config.get('session_paths') else ''
     name = run.name if run else path.stem
-    row = tag('button.ses', tag('span', name), tag('small', state) if state else None, None if here or not run else mini(run),
+    row = tag('button.ses', tag('span', name), tag(f'small{".wrong" if state == "failed" else ""}', state) if state else None, None if here or not run else mini(run),
               aria_current=str(here).lower(), title=', '.join(filter(None, [name, recorded and day(recorded), state])),
               on_click=lambda _: page.close_all() if here else page.show(path))
     if not here:

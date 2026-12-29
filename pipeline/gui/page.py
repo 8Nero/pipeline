@@ -18,6 +18,7 @@ import sys
 import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from functools import partial
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
@@ -148,6 +149,7 @@ class Page:
         self.usual = {}                 # the folders of the latest session, a new one gets the same
         self.places = {}                # those that you have typed instead
         self.unfit = {}                 # {setting: why this folder cannot be used}
+        self.free = {}                  # {(name, folders): the name that a new session would get}
         self.picking = False            # whether the window to choose a folder is open
         self.dragged = None
         self.root = ui.element('div')
@@ -366,7 +368,7 @@ class Page:
         self.path, self.run, self.seen, self.trouble, self.turn = path, None, None, '', self.turn + 1
         self.known, self.past, self.future, self.asks = {}, [], [], None
         self.adding, self.last = False, path or self.last
-        self.fresh, self.open = None, dict.fromkeys(self.open)
+        self.fresh, self.free, self.open = None, {}, dict.fromkeys(self.open)
         self.name_it()
         self.paint()
         self.soon(self.tick())
@@ -615,6 +617,21 @@ class Page:
         self.unfit = {key: value for key, value in self.unfit.items() if key != 'run_name'} | ({'run_name': why} if why else {})
         self.paint()
 
+    def free_name(self, name: str) -> str:
+        """The name that the new session gets if you ask for this one: the same, or one with a number if it is taken. Empty until that is
+        known, because the folder for the copy can be on a slow server. create() looks again."""
+        key = name, self.place_for('local_output'), self.place_for('remote_output')
+        if key not in self.free:
+            self.free[key] = ''
+            self.soon(self.find_free(key))
+        return self.free[key]
+
+    async def find_free(self, key: tuple) -> None:
+        name, *places = key
+        with suppress(OSError, ValueError):
+            self.free[key] = await aside(SERVER, configs.free_name, name, Path.cwd(), *[Path(place) for place in places if place])
+            self.paint()
+
     def place_for(self, name: str) -> str:
         """Where a new session writes to: the folder that you have typed, or that of the latest session."""
         return self.places.get(name, self.usual.get(name, ''))
@@ -667,7 +684,7 @@ class Page:
         worked = await self.do('Creating', go)
         self.making = False
         if worked:
-            self.picked, self.called, self.places, self.unfit = set(), '', {}, {}
+            self.picked, self.called, self.places, self.unfit, self.free = set(), '', {}, {}, {}
             if self.path is None:       # or else you have opened another one meanwhile
                 self.view = 'run'
                 self.show(made[0])

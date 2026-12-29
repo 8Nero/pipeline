@@ -192,8 +192,8 @@ def ready(page) -> list:
     return [news(lacks) if lacks else None, tag('button.btn.first-choice', 'Create session', key='create', disabled=bool(lacks), on_click=page.create)]
 
 def preview(page):
-    """The plots as they will be. Until recordings are picked, the sync pulses of two probes and the ADC. They come into line, as they
-    do in every run."""
+    """The plots as they will be. Until recordings are picked, an example: the sync pulses of two probes and the ADC, which come into
+    line as they do in every run. It is faint and says what it is, so nobody takes it for a recording."""
     chosen = page.chosen
     if chosen:
         found = sorted(dict.fromkeys(probe for one in chosen for probe in one.probes), key=lambda probe: probe == ADC)
@@ -213,7 +213,7 @@ def preview(page):
         start += session.seconds or 0
     if not chosen:
         pulses = paths(('', chirp()))
-        columns = [tag('div.rec.waits', tag('div.rh', 'Your recordings'),
+        columns = [tag('div.rec.waits', tag('div.rh', 'Example', tag('small', 'Your own recordings show here once you pick them')),
                        *[tag(f'div.st.{key}', pulses, key=key, style=look[probe]) for probe, key, _ in rows], key='waits')]
     chips = [tag(f'div.chip{".adc" if probe == ADC else ""}', tag('b', words), key=key, style=look[probe]) for probe, key, words in rows]
     return tag('section.board.ahead', tag('div.time', *columns, style=f'--m:{len(columns)}'), tag('div.chips', *chips), key='ahead',
@@ -242,9 +242,11 @@ def session_panel(page):
     why = lambda name: [tag('p.wrong', f'{page.unfit[name]}.', key=f'{name} why')] if name in page.unfit else []
     folder = lambda label, name, more: field(label, folder_field(page, f'{label} folder', page.place_for(name), lambda text: page.set_place(name, text),
                                                                  placeholder=more))
-    guess = configs.new_name([one.path for one in page.chosen]) if page.chosen else 'named after the recordings'
+    guess = configs.new_name([one.path for one in page.chosen]) if page.chosen else ''
+    free = page.free_name(page.called or guess) if (page.called or guess) and 'run_name' not in page.unfit else ''
+    taken = tag('p.note', f'There is a {page.called} already, so this one will be {free}.', key='taken') if page.called and free not in ('', page.called) else None
     return tag('section.mod.to', tag('header', tag('h2', 'New session')),
-               field('Name', text_field(page.called, page.call, aria_label='Name', placeholder=guess)), *why('run_name'),
+               field('Name', text_field(page.called, page.call, aria_label='Name', placeholder=free or guess or 'named after the recordings')), *why('run_name'), taken,
                folder('Results', 'local_output', 'a folder on this computer'), *why('local_output'),
                folder('Copy to', 'remote_output', 'nowhere'), *why('remote_output'), key='to', aria_label='Session')
 

@@ -206,6 +206,7 @@ def test_the_log_of_a_run(config, finished, sessions, monkeypatch):
     assert [(probe, step) for _, probe, step, text, _ in lines if text.startswith('Job ')][:2] == [('ADC', 'sync'), ('ProbeA', 'sync')]
     assert lines[-1][3].startswith('Copied') and not any(wrong for *_, wrong in lines) and not any('---' in text or '===' in text for *_, text, _ in lines)
     assert progress.run_log(config, last=3) == lines[-3:]
+    assert {probe for _, probe, *_ in lines} == {'', 'ADC', 'ProbeA', 'ProbeB'}      # and not the name of a recording
 
     time.sleep(1.1)
     monkeypatch.setenv('KILOSORT_FAILS_FOR', 'ProbeA')

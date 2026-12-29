@@ -109,7 +109,7 @@ button.twist:hover{color:var(--ink)}
 .folder b{font-weight:600}
 .ses span{color:var(--text)}
 .open>.row .ses span{font-weight:700;color:var(--ink)}
-.ses small{color:var(--ink)}
+.ses small{color:var(--ink)}.ses .wrong{color:var(--wrong);font-weight:600}
 .ses .mini{margin-left:auto}.ses small+.mini{margin-left:0}
 .nm .mini{margin-left:auto}
 .nm span{font-weight:600}
@@ -205,7 +205,7 @@ button.rh:hover{background:var(--side)}
 .ahead .st{cursor:default}
 .ahead .has{background:color-mix(in srgb,var(--p) 14%,var(--card))}.ahead .adc.has{background:var(--card)}
 .waits{flex:1}
-.waits .st svg{left:-6%;width:112%}
+.waits .st svg{left:-6%;width:112%;opacity:.35}      /* only an example */
 .waits .one svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(-4.6%) scaleX(1.03)}
 .waits .two svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(3.8%) scaleX(.97)}
 @keyframes into-line{from{transform:var(--off)}}
@@ -347,6 +347,7 @@ probe-map rect:not(.ring){fill:color-mix(in srgb,var(--p) var(--s),var(--side))}
 .log span{overflow-wrap:anywhere;white-space:pre-wrap}
 .log time,.log i{color:var(--soft);font-style:normal}
 .log b{color:var(--p);font-weight:400}
+.log :is(b,i){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:6px}
 .log .wrong span{color:var(--wrong)}
 .log div div:hover{background:var(--side)}
 
