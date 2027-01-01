@@ -1,10 +1,13 @@
 // The page: the list of sessions on the left, and the probes of the open one. It asks the server every second how things are and draws
 // the answer. All words and all decisions come from view.py and server.py, here is only what belongs to this window.
 import {draw, h} from '/draw.js'
-import {nearest, picture, places} from '/probe.js'
+import {again, pulses, waves} from '/plots.js'
+import {footprint, nearest, next, picture, places, rings} from '/probe.js'
+import * as replay from '/replay.js'
 
 const my = {open: decodeURIComponent(location.hash.slice(1)), list: null, seen: null, probes: {}, space: [], log: null, sheet: null, asks: null, ripe: true,
-  says: '', late: false, busy: '', trouble: '', adding: false, pointed: {}, size: [0, 0], turn: 0, following: null}
+  says: '', late: false, busy: '', trouble: '', adding: false, pointed: {}, size: [0, 0], turn: 0, following: null,
+  play: null, unit: null, clock: null, other: null}       // what moves or is looked at closely: see "A closer look"
 const pictures = new Map(), areas = new Map()     // what was drawn already, and where the dots of each probe are
 
 // ── Asking ────────────────────────────────────────────────────
@@ -66,6 +69,15 @@ async function readLog() {
   const sheet = my.sheet, {found} = await ask('log', sheet.probe ? {of: my.open, probe: sheet.probe} : {of: my.open})
   if (sheet === my.sheet) my.log = found
   paint()
+}
+
+// Asks until the answer is there. Reading a long sort can take a few seconds
+async function wait(what, said) {
+  for (;;) {
+    const {found, late} = await ask(what, said)
+    if (!late) return found
+    await new Promise(done => setTimeout(done, 300))
+  }
 }
 
 // Every question again after so many seconds, but never twice at a time. Less often if nobody looks
@@ -131,7 +143,7 @@ function question(asked) {
 
 function open(id, same = false) {
   if (id === my.open && (my.seen || !id)) return
-  Object.assign(my, {open: id, seen: same ? my.seen : null, asks: null, trouble: '', adding: false, late: false, space: [], log: null, turn: my.turn + 1})
+  Object.assign(my, {open: id, seen: same ? my.seen : null, asks: null, trouble: '', adding: false, late: false, space: [], log: null, play: null, unit: null, clock: null, other: null, turn: my.turn + 1})
   if (!same) my.sheet = null
   history.replaceState(null, '', id ? `#${encodeURIComponent(id)}` : '#')
   refresh()
@@ -140,18 +152,117 @@ function open(id, same = false) {
 
 const sheet = (kind, probe) => () => {
   my.sheet = my.sheet?.kind === kind && my.sheet.probe === probe ? null : {kind, probe}
-  my.log = null
+  my.log = my.unit = null
   soon[3]()
   paint()
 }
-const close = () => { my.sheet = null; paint() }
+const close = () => { my.sheet = my.unit = null; paint() }
+
+// ── A closer look ─────────────────────────────────────────────
+// Play shows the session from its beginning to its end. A click on a dot opens its unit, a click on the clock how its pulses land, and
+// the pointer on another session in the list draws the units of that one over these.
+
+async function play() {
+  if (my.play) { my.play.on = !my.play.on; return roll() }
+  const id = my.open, {seen} = my
+  my.busy = 'Reading the spikes'
+  paint()
+  try {
+    const data = Object.fromEntries(await Promise.all(seen.probes.filter(one => one.plays).map(async one => [one.name, await wait('replay', {of: id, probe: one.name})])))
+    if (id === my.open) my.play = replay.start(data, seen.recordings.map(one => one.path))
+  } catch (error) { say(error.message) }
+  my.busy = ''
+  roll()
+}
+
+function roll() {
+  paint()
+  const mine = my.play
+  if (!mine?.on) return
+  let before = null, painted = 0
+  const step = at => {
+    if (my.play !== mine || !mine.on) return
+    replay.goOn(mine, before === null ? 0 : Math.min((at - before) / 1000, .1))
+    before = at
+    if (mine.at >= mine.all) return end()
+    light()
+    if (at - painted > 100) { painted = at; paint() }       // the words
+    requestAnimationFrame(step)
+  }
+  requestAnimationFrame(step)
+}
+
+const end = () => { my.play = null; paint() }
+
+const figure = name => document.querySelector(`.probe[data-name="${CSS.escape(name)}"] .figure`)
+
+// The dots as they are at this moment of the replay, or as always
+function light() {
+  for (const {name} of my.seen?.probes ?? []) {
+    const box = figure(name), circles = box?.querySelectorAll('.units circle'), at = areas.get(name), lit = my.play?.data[name]
+    if (!circles?.length || circles.length !== at?.dots.length) continue
+    if (lit) replay.show(my.play, name, circles, at)
+    else if (box.lit) replay.clear(circles)
+    box.lit = Boolean(lit)
+  }
+}
+
+// What is drawn over the picture of a probe: another session, and where the open unit can be heard
+function cover() {
+  for (const {name, colour} of my.seen?.probes ?? []) {
+    const box = figure(name), at = areas.get(name), found = my.probes[`${my.open} ${name}`]
+    if (!box?.querySelector('.print') || !at) continue
+    const other = my.other?.probes?.[name], mine = my.unit?.probe === name ? my.unit : null, dot = mine && at.dots.find(one => same(one.unit, mine.unit))
+    const drawn = [my.other?.id, Boolean(other), mine?.unit[4], mine?.unit[6], Boolean(mine?.found), at.width, at.height, found?.stamp].join()
+    if (box.covered === drawn && box.at === at) continue
+    if (box.at !== at) { my.pointed[name] = null; ['cx', 'cy'].forEach(side => box.querySelector('.ring').setAttribute(side, -9)) }
+    Object.assign(box, {covered: drawn, at})
+    draw(box.querySelector('.other'), other && found && other.shanks === found.shanks ? rings(at, other) : [])
+    draw(box.querySelector('.print'), mine && found ? [...(mine.found?.sizes ? footprint(at, found, mine.found.sizes) : []),
+      dot && h('circle.chosen', {cx: dot.x, cy: dot.y, r: at.round + 3})].filter(Boolean) : [])
+  }
+}
+
+const same = (one, other) => one[4] === other[4] && one[6] === other[6]
+
+async function look(probe, unit) {
+  if (!unit) return
+  const mine = my.unit = {probe, unit, found: null}
+  my.sheet = {kind: 'unit'}
+  paint()
+  try { mine.found = await wait('unit', {of: my.open, probe, unit: unit[4], folder: unit[6]}) } catch (error) { mine.trouble = error.message }
+  paint()
+}
+
+const clock = probe => async () => {
+  sheet('clock', probe)()
+  const mine = my.sheet
+  my.clock = null
+  if (!mine) return
+  let found
+  try { found = await wait('clock', {of: my.open, probe}) } catch (error) { found = {trouble: error.message} }
+  if (mine === my.sheet) my.clock = found
+  paint()
+}
+
+let pointing
+function compare(one) {
+  clearTimeout(pointing)
+  if (my.other) { my.other = null; paint() }
+  if (!one || one.id === my.open || !one.counts.length || !my.seen) return
+  pointing = setTimeout(async () => {
+    const mine = my.other = {id: one.id, name: one.name, probes: {}}
+    await Promise.all(my.seen.probes.map(({name}) => wait('probe', {of: one.id, probe: name}).then(found => { if (found.units) mine.probes[name] = found }, () => {})))
+    if (my.other === mine) paint()
+  }, 200)
+}
 
 // ── The list ──────────────────────────────────────────────────
 
 const list = () => h('nav', {'aria-label': 'Sessions'},
   h('ol', {onkeydown: walk}, (my.list?.sessions ?? []).map(one => {
     const now = one.id === my.open && my.seen ? {...one, ...my.seen.line, ...(my.seen.fresh ? {tone: 'new', says: 'new'} : {})} : one
-    return h('li', {key: one.id}, h(`button.${now.tone}`, {onclick: () => open(one.id), 'aria-current': one.id === my.open ? 'true' : null, title: now.name},
+    return h('li', {key: one.id}, h(`button.${now.tone}`, {onclick: () => { compare(); open(one.id) }, onpointerenter: event => event.pointerType === 'mouse' && compare(one), onpointerleave: () => compare(), 'aria-current': one.id === my.open ? 'true' : null, title: now.name},
       h('span', {}, now.name),
       now.counts.length ? h('b', {title: 'Good units of each probe'}, now.counts.map(([colour, count]) => h(`i.c${colour || 'none'}`, {}, count))) : h('small', {}, now.says)))
   })),
@@ -180,7 +291,9 @@ function top(seen) {
         !my.busy && my.space.map(words => h('small.bad', {}, words))),
       verb && h(`button.main${verb === 'open' ? '.calm' : ''}`, {disabled: Boolean(my.busy), onclick: () => act(verb, {}, {busy: GO[verb], needs: verb === 'start'})}, words)),
     recordings(seen),
-    h('div.more', {}, h('button', {onclick: my.sheet?.kind === 'log' ? close : sheet('log'), 'aria-expanded': String(my.sheet?.kind === 'log')}, 'Log'),
+    h('div.more', {}, my.play && h('button', {key: 'end', onclick: end}, 'End'),
+      seen.probes.some(one => one.plays) && h('button', {key: 'play', disabled: Boolean(my.busy), title: 'See the units fire, from the beginning to the end', onclick: play}, my.play?.on ? 'Pause' : my.play ? 'Go on' : 'Play'),
+      h('button', {onclick: my.sheet?.kind === 'log' ? close : sheet('log'), 'aria-expanded': String(my.sheet?.kind === 'log')}, 'Log'),
       h('button', {onclick: sheet('settings'), 'aria-expanded': String(my.sheet?.kind === 'settings')}, 'Settings')))
 }
 
@@ -191,19 +304,22 @@ const asks = asked => h('div.go.asks', {key: 'asks', role: 'alertdialog', 'aria-
     : act('start', {replace: asked.replace}, {busy: 'Starting', needs: true})}, asked.again ? 'Sort again' : 'Replace'),
   asked.replace && h('button.main', {disabled: !my.ripe, onclick: () => act('both', {}, {busy: 'Starting', needs: true})}, 'Keep both'))
 
+const two = n => String(n).padStart(2, '0')
+const span = s => s < 3600 ? `${Math.floor(s / 60)}:${two(Math.floor(s % 60))}` : `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}:${two(Math.floor(s % 60))}`
+
 // The recordings of a session in their order. Drag one to another place, or use the arrow keys
 function recordings(seen) {
-  const own = seen.recordings, loose = my.list?.loose ?? [], can = !seen.locked
+  const own = seen.recordings, loose = my.list?.loose ?? [], can = !seen.locked && !my.play, [playing, at] = my.play ? replay.now(my.play) : []
   const keys = (one, i) => event => {
     const to = {ArrowLeft: i - 1, ArrowRight: i + 1}[event.key]
     if (to >= 0 && to < own.length) act('recording', {recording: one.path, to})
     else if (event.key === 'Delete' && own.length > 1) act('recording', {recording: one.path})
   }
-  return h('ol.recordings', {'aria-label': 'Recordings'}, own.map((one, i) => h(`li${one.missing ? '.bad' : ''}`, {
-    key: one.path, title: one.missing || one.path, draggable: can && own.length > 1 ? 'true' : null, tabindex: can && own.length > 1 ? 0 : null, onkeydown: can ? keys(one, i) : null,
+  return h('ol.recordings', {'aria-label': 'Recordings'}, own.map((one, i) => h(`li${one.missing ? '.bad' : ''}${i === playing ? '.playing' : ''}`, {
+    key: one.path, title: one.missing || one.path, onclick: my.play ? () => { replay.jump(my.play, i); light(); paint() } : null, draggable: can && own.length > 1 ? 'true' : null, tabindex: can && own.length > 1 ? 0 : null, onkeydown: can ? keys(one, i) : null,
     ondragstart: event => event.dataTransfer.setData('text/plain', one.path), ondragover: event => can && event.preventDefault(),
     ondrop: event => { event.preventDefault(); const path = event.dataTransfer.getData('text/plain'); if (own.some(o => o.path === path) && path !== one.path) act('recording', {recording: path, to: i}) }},
-    one.name, h('small', {}, one.long), can && own.length > 1 && h('button.x', {'aria-label': `Leave out ${one.name}`, title: 'Leave out', tabindex: -1, onclick: () => act('recording', {recording: one.path})}))),
+    one.name, h('small', {}, i === playing ? `${span(at)} of ${one.long}` : one.long), can && own.length > 1 && h('button.x', {'aria-label': `Leave out ${one.name}`, title: 'Leave out', tabindex: -1, onclick: () => act('recording', {recording: one.path})}))),
     can && loose.some(one => !own.some(o => o.path === one.path)) && h('li.add', {key: 'add'},
       h('button', {onclick: () => { my.adding = !my.adding; paint() }, 'aria-expanded': String(my.adding)}, 'Add'),
       my.adding && h('div.menu', {}, loose.filter(one => !own.some(o => o.path === one.path)).map(one =>
@@ -233,13 +349,24 @@ function probe(one, seen, size, largest) {
     ring?.setAttribute('cy', dot?.y ?? -9)
     if (dot?.unit !== my.pointed[one.name]?.unit) { my.pointed[one.name] = dot; paint() }
   }
-  return h(`section.probe.c${one.colour || 'none'}${one.off ? '.off' : ''}`, {key: one.name, 'aria-label': one.label},
+  const other = my.other?.probes?.[one.name], moved = my.play?.data[one.name] && replay.moved(my.play, one.name)
+  const words = unit ? h('span', {}, `Unit ${unit[4]}, ${unit[3] ? 'good' : 'not good'}`, h('small', {}, `${unit[5].toLocaleString('en')} spikes, ${Math.round(unit[1])} µm above the tip`))
+    : other ? h('span', {}, one.small, h('small', {}, `${other.units.filter(unit => unit[3]).length} in ${my.other.name}, the rings`))
+    : moved ? h('span', {}, `Tissue ${Math.abs(moved[0]) < .5 ? 'in place' : `${Math.abs(moved[0]).toFixed(0)} µm ${moved[0] > 0 ? 'up' : 'down'}`}`, h('small', {}, `moves over ${moved[1].toFixed(0)} µm in all`)) : h('span', {}, one.small)
+  const keys = event => {
+    const way = {ArrowUp: 1, ArrowDown: -1, Enter: 0}[event.key], at = areas.get(one.name)
+    if (way == null || !at) return
+    event.preventDefault()
+    look(one.name, next(at, my.unit?.probe === one.name ? my.unit.unit : null, way))
+  }
+  return h(`section.probe.c${one.colour || 'none'}${one.off ? '.off' : ''}`, {key: one.name, 'data-name': one.name, 'aria-label': one.label},
     h('header', {}, h('h2', {}, one.label),
       !seen.locked && h('button', {onclick: () => act('probe', {probe: one.name, on: one.off})}, one.off ? 'Take along' : 'Leave out')),
     h(`p.found.${one.tone}`, {}, one.big && h('strong', {}, one.big),
-      unit ? h('span', {}, `Unit ${unit[4]}, ${unit[3] ? 'good' : 'not good'}`, h('small', {}, `${unit[5].toLocaleString('en')} spikes, ${Math.round(unit[1])} µm above the tip`)) : h('span', {}, one.small)),
-    h('div.figure', {onpointermove: point, onpointerleave: point, class: found?.new ? 'new' : ''}, drawn),
-    h('dl', {}, one.rows.map(row => h(`div.${row.tone}`, {key: row.what, title: row.title}, h('dt', {}, row.what), h('dd', {}, row.says, row.why && h('small', {}, row.why))))),
+      words),
+    h('div.figure', {onpointermove: point, onpointerleave: point, class: `${found?.new ? 'new' : ''} ${unit ? 'at' : ''}`.trim(), onclick: () => look(one.name, my.pointed[one.name]?.unit),
+      onkeydown: keys, tabindex: found?.units?.length ? 0 : null, role: found?.units?.length ? 'group' : null, 'aria-label': found?.units?.length ? `Units of ${one.label}. Arrow up and down go through the good ones` : null}, drawn),
+    h('dl', {}, one.rows.map(row => h(`div.${row.tone}`, {key: row.what, title: row.title}, h('dt', {}, row.what), h('dd', {}, row.opens ? h('button', {onclick: clock(one.name), 'aria-expanded': String(my.sheet?.kind === 'clock' && my.sheet.probe === one.name)}, row.says) : row.says, row.why && h('small', {}, row.why))))),
     h('div.notes', {}, one.why && h(`p.why.${one.tone}`, {}, one.why), one.note && h('p.why', {}, one.note)),
     h('footer', {}, [one, ...one.rows].some(row => row.tone === 'bad') && h('button', {onclick: sheet('log', one.name)}, 'Show the log'),
       one.again && h('button', {onclick: () => act('again', {probe: one.name})}, 'Sort again')))
@@ -311,11 +438,36 @@ const log = () => !my.log ? h('p.note', {}, 'Reading …') : !my.log.some(part =
   : h('div.lines', {key: `log ${my.open} ${my.sheet.probe}`, tabindex: 0}, my.log.map(part => [part.step && h('h3', {key: part.step}, part.step),
     part.lines.map(([at, who, words, wrong]) => h(`p${wrong ? '.bad' : ''}`, {}, h('time', {}, at), who && h('b', {}, who), h('span', {}, words)))]))
 
+const facts = all => h('dl', {}, all.map(([what, value, title]) => h('div', {key: what, title}, h('dt', {}, what), h('dd', {}, value))))
+
+function unitSheet() {
+  const {probe, unit, found, trouble} = my.unit, seen = my.probes[`${my.open} ${probe}`]
+  if (trouble) return h('p.bad', {}, trouble)
+  if (!found) return h('p.note', {}, 'Reading its spikes …')
+  return [found.sizes ? waves(found, seen.contacts) : h('p.note', {}, 'Its spikes cannot be drawn, because the joined recording is not on this computer.'),
+    facts([found.sizes && ['Size', `${Math.round(Math.max(...found.sizes))} µV`, 'From the lowest to the highest point of its mean spike, where it is largest'], ['Place', `${Math.round(unit[1])} µm above the tip${seen.shanks > 1 ? `, shank ${unit[2] + 1}` : ''}`],
+      ['Fires', `${(found.spikes / found.seconds).toPrecision(2) * 1} times per second`, `${found.spikes.toLocaleString('en')} spikes`],
+      ['Too early', `${(found.early * 100).toFixed(1)} % of its spikes`, 'They come less than 2 ms after the one before, which one neuron alone hardly does']].filter(Boolean)), again(found.lags),
+    h('p.note', {}, 'Time from each of its spikes to its others')]
+}
+
+function clockSheet() {
+  const found = my.clock
+  if (!found) return h('p.note', {}, 'Reading the pulses …')
+  if (found.trouble) return h('p.bad', {}, found.trouble)
+  return [found.recordings.map((one, i) => h('section', {key: i}, h('h3', {}, one.name), one.pulses ? pulses(one) : null, one.outside[0] + one.outside[1] > 0 && h('p.bad', {}, `${one.outside[0] + one.outside[1]} land farther away`),
+    facts([['Pulses', one.pulses.toLocaleString('en')], one.worst && ['Worst', `${Math.abs(one.worst[0]) >= 1000 ? `${(Math.abs(one.worst[0]) / 1000).toFixed(1)} ms` : `${Math.round(Math.abs(one.worst[0]))} µs`} ${one.worst[0] < 0 ? 'early' : 'late'}, at ${span(one.worst[1])}`, 'You can go there in viz'],
+      one.gains !== null && ['Probe clock', `${Math.abs(one.gains) < .05 ? 'as fast as the ADC' : `${Math.abs(one.gains).toFixed(1)} ms per hour ${one.gains > 0 ? 'fast' : 'slow'}`}`, 'Before the correction']].filter(Boolean)))),
+    found.plot && h('a', {href: `/drift.png?${new URLSearchParams({of: my.open, probe: my.sheet.probe})}`, target: '_blank'}, 'Drift over time')]
+}
+
 function side() {
   const {sheet: now, seen} = my
   if (!now || now.kind !== 'folders' && !seen) return null
-  const [title, body] = {log: () => ['Log', logs()], settings: () => ['Settings', settings()], folders: () => ['Folders for new sessions', folders()]}[now.kind]()
-  return h(`aside.${now.kind}`, {key: now.kind, 'aria-label': title}, h('header', {}, h('h2', {}, title), h('button.x', {'aria-label': 'Close', title: 'Close', onclick: close})), body)
+  const label = name => seen?.probes.find(one => one.name === name)
+  const [title, body, colour] = {unit: () => [`Unit ${my.unit.unit[4]}, ${my.unit.unit[3] ? 'good' : 'not good'}`, unitSheet(), label(my.unit.probe)?.colour], clock: () => [`Clock of ${label(now.probe)?.label}`, clockSheet(), label(now.probe)?.colour],
+    log: () => ['Log', logs()], settings: () => ['Settings', settings()], folders: () => ['Folders for new sessions', folders()]}[now.kind]()
+  return h(`aside.${now.kind}.c${colour || 'none'}`, {key: now.kind, 'aria-label': title}, h('header', {}, h('h2', {}, title), h('button.x', {'aria-label': 'Close', title: 'Close', onclick: close})), body)
 }
 
 // ── Drawing ───────────────────────────────────────────────────
@@ -333,6 +485,8 @@ function paintNow() {
   const now = document.querySelector('.lines')
   if (now && now !== old && my.sheet.probe) (now.querySelector('.bad') ?? now.lastElementChild).scrollIntoView({block: 'center'})      // what went wrong
   else if (now && (end || now !== old)) now.scrollTop = now.scrollHeight
+  light()
+  cover()
   document.title = my.seen ? `${my.seen.name}` : 'Pipeline'
   measure()
 }
@@ -348,9 +502,16 @@ function measure() {
 }
 
 addEventListener('keydown', event => {
+  const typing = event.target.closest?.('input,button,a')
+  if (event.key === ' ' && !typing && (my.play || my.seen?.probes.some(one => one.plays)) && !my.busy) { event.preventDefault(); return play() }
+  if (my.play && !typing && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    my.play.at = Math.max(0, Math.min(my.play.all * .999, my.play.at + my.play.all * (event.key === 'ArrowLeft' ? -.02 : .02)))
+    return paint()
+  }
   if (event.key !== 'Escape') return
   if (my.asks || my.adding) Object.assign(my, {asks: null, adding: false})
-  else my.sheet = null
+  else if (my.sheet) my.sheet = my.unit = null
+  else my.play = null
   paint()
 })
 addEventListener('hashchange', () => open(decodeURIComponent(location.hash.slice(1))))

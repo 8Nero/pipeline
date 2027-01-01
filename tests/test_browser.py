@@ -79,6 +79,52 @@ def test_you_see_the_units_where_they_are(finished, window):
     expect(tab.get_by_role('complementary')).to_have_count(0)
 
 
+def test_a_closer_look(finished, sessions, window):
+    """A unit, the clock, another session over this one, and the replay."""
+    shutil.copytree(finished / 'local/test', finished / 'local/other')
+    (finished / 'config.yaml').rename(finished / 'test.yaml')
+    write_config(finished, sessions, run_name='other').rename(finished / 'other.yaml')
+    tab = window(finished, 'test.yaml')
+    probe, side = tab.get_by_role('region', name='ProbeA'), tab.get_by_role('complementary')
+    probe.locator('.units .good').first.click()
+    expect(side).to_contain_text('Unit 0, good')
+    expect(side.locator('.waves .best')).to_have_count(1)
+    expect(probe.locator('.print .chosen')).to_have_count(1)
+    assert 1 <= probe.locator('.print circle:not(.chosen)').count() <= 4         # of 8 contacts
+    probe.get_by_role('group').focus()
+    tab.keyboard.press('Escape')
+    expect(side).to_have_count(0)
+    expect(probe.locator('.print circle')).to_have_count(0)
+    tab.keyboard.press('Enter')
+    expect(side).to_contain_text(', good')
+
+    probe.get_by_role('button', name='µs').click()
+    expect(side).to_contain_text('Clock of ProbeA')
+    expect(side.locator('.bars')).to_have_count(2)
+    expect(side.get_by_role('link', name='Drift over time')).to_be_visible()
+    tab.keyboard.press('Escape')
+
+    tab.get_by_role('navigation').get_by_role('button', name='other').hover()
+    expect(probe).to_contain_text('2 in other, the rings')
+    expect(probe.locator('.other circle')).to_have_count(2)
+    tab.mouse.move(700, 5)
+    expect(probe.locator('.other circle')).to_have_count(0)
+
+    dot, chips = probe.locator('.units circle').first, tab.get_by_role('list', name='Recordings').get_by_role('listitem')
+    assert dot.evaluate('dot => dot.style.opacity') == ''
+    button(tab, 'Play').click()
+    expect(chips.first).to_contain_text(' of 8 s')
+    expect(probe).to_contain_text('Tissue')
+    button(tab, 'Pause').click()
+    assert dot.evaluate('dot => dot.style.opacity') != ''
+    chips.nth(1).click()
+    expect(chips.nth(1)).to_contain_text('0:00 of 8 s')
+    button(tab, 'Go on').click()
+    button(tab, 'End').click()
+    expect(chips.nth(1)).not_to_contain_text(' of ')
+    assert dot.evaluate('dot => dot.style.opacity + dot.style.translate + dot.style.scale') == ''
+
+
 def test_from_the_first_folder_to_the_last_result(tmp_path, sessions, window):
     raw, results = tmp_path / 'raw', tmp_path / 'results'
     results.mkdir()

@@ -109,6 +109,42 @@ def test_a_finished_run(finished, opened):
     assert [part['step'] for part in parts] == ['sync', 'join', 'sort', 'align', 'copy'] and all('Done in' in part['lines'][-1][2] for part in parts)
 
 
+def test_a_closer_look(finished, sessions, opened):
+    """The replay, one unit, and how the pulses land."""
+    page = opened(finished)
+    assert all(probe['plays'] and probe['rows'][0]['opens'] == 'clock' for probe in page.until_done()['probes'])
+    seen = page.ask('replay', of='config.yaml', probe='ProbeA')
+    assert seen['names'] == [Path(path).name for path in sessions] and sum(seen['bins']) == 400 and len(seen['rates']) == 5
+    drawn = page.ask('probe', of='config.yaml', probe='ProbeA')['units']
+    assert {f'{unit[6]} {unit[4]}' for unit in drawn} < seen['rates'].keys()
+    unit = page.ask('unit', of='config.yaml', probe='ProbeA', unit=drawn[0][4], folder=drawn[0][6])
+    assert unit['spikes'] == drawn[0][5] == 100 and len(unit['sizes']) == 8 and unit['waves']
+    clock = page.ask('clock', of='config.yaml', probe='ProbeA')
+    assert [one['name'] for one in clock['recordings']] == ['0', '1'] and clock['plot'] and all(one['pulses'] for one in clock['recordings'])
+    worst = max(abs(one['worst'][0]) for one in clock['recordings'])
+    assert page.probe('ProbeA')['Clock'] == f'{worst:.0f} µs'       # the same number as on the page
+    status, picture, headers = page.send('GET', '/drift.png?of=config.yaml&probe=ProbeA')
+    assert status == 200 and headers['Content-Type'] == 'image/png' and picture == (finished / 'local/test/ProbeA/sync_drift.png').read_bytes()
+    for wrong in ('of=config.yaml&probe=../ProbeA', 'of=nothing.yaml&probe=ProbeA', ''):
+        assert page.send('GET', f'/drift.png?{wrong}')[0] == 404
+
+    shutil.rmtree(finished / 'local/test/ProbeA/concat')        # some delete it, because it is large. The rest still works
+    unit = page.ask('unit', of='config.yaml', probe='ProbeA', unit=0, folder=0)
+    assert unit['sizes'] is None and unit['spikes'] == 100
+
+
+def test_a_closer_look_at_each_shank(tmp_path, sessions, opened):
+    """Each shank has a sort of its own, so there are many units with the same number."""
+    write_config(tmp_path / 'new', sessions, per_shank=True)
+    page = opened(tmp_path / 'new')
+    page.click('start')
+    page.until_done()
+    units, seen = page.ask('probe', of='config.yaml', probe='ProbeA')['units'], page.ask('replay', of='config.yaml', probe='ProbeA')
+    assert len({(unit[4], unit[6]) for unit in units}) == len(units) and {f'{unit[6]} {unit[4]}' for unit in units} < seen['rates'].keys()
+    assert len(seen['moves']) == len({unit[6] for unit in units}) > 1
+    assert page.ask('unit', of='config.yaml', probe='ProbeA', unit=units[-1][4], folder=units[-1][6])['spikes'] == units[-1][5]
+
+
 def test_what_is_wrong(finished, sessions, opened):
     """An unreadable file, one that was deleted, a recording that is not there, and a config that cannot be read."""
     run, page = finished / 'local' / 'test', opened(finished)

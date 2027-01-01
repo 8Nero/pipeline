@@ -1,9 +1,11 @@
-"""Turns the result files into the numbers that the page draws: how good a sync is, and where the units and contacts of a probe are.
+"""Turns the result files into the numbers that the page draws: how good a sync is, where the units and contacts of a probe are, when the
+units fire, and what the spikes of one unit look like.
 
 Files are read as a whole or a piece at a time, and closed at once: on Windows, the pipeline cannot replace a file that is still
 open here.
 """
 import json
+import re
 import shutil
 from functools import cache
 from pathlib import Path
@@ -40,6 +42,28 @@ def misses(sync_map: np.ndarray, periods: np.ndarray) -> list[np.ndarray]:
 def largest(pieces: list[np.ndarray]) -> float:
     """The number farthest from 0, without its sign."""
     return max((float(np.abs(piece[:, 1]).max()) for piece in pieces if len(piece)), default=0.0)
+
+def spread(sync_map: np.ndarray, periods: np.ndarray, columns: int = 41) -> list[dict]:
+    """How the pulses of each recording land, for a picture without time.
+        pulses      how many were compared
+        gains       milliseconds that the clock of the probe gains on the ADC in an hour. None if the recording is too short to tell
+        worst       [µs, seconds since the start of the recording] of the one that is farthest off. None without pulses
+        limit       µs at the edge of the picture, the same for all recordings
+        counts      pulses in each column from -limit to limit
+        outside     [before, after] the picture"""
+    missed = misses(sync_map, periods)
+    everything = np.concatenate([np.abs(piece[:, 1]) for piece in missed])
+    limit = next(size for size in (50, 100, 200, 500, 1000) if size >= 1000 or not len(everything) or np.quantile(everything, .99) <= size)
+    found = []
+    for piece, pulses, (_, start, _) in zip(missed, by_recording(sync_map, periods), periods):
+        by = piece[:, 1]
+        far = piece[np.abs(by).argmax()] if len(piece) else None
+        ours, adc = np.ptp(pulses, axis=0) if len(pulses) else (0, 0)
+        found.append({'pulses': len(piece), 'gains': float((ours / adc - 1) * 3.6e6) if adc >= 300 else None,       # a pulse is only known to a sample
+                      'limit': limit,
+                      'worst': None if far is None else [float(far[1]), float(far[0] - start)],
+                      'counts': np.histogram(by, columns, (-limit, limit))[0].tolist(), 'outside': [int((by < -limit).sum()), int((by > limit).sum())]})
+    return found
 
 # ── Spikes ────────────────────────────────────────────────────
 
@@ -92,6 +116,96 @@ def units(results: list[Path]) -> list[dict]:
                 found.append({'folder': folder.name, 'id': number, 'good': word.get(number) == 'good',
                               'spikes': int(count[number]), 'x': a, 'y': b, 'shank': shank})
     return found
+
+def rate_of(folder: Path) -> float:
+    """Samples per second of a sort."""
+    return float(re.search(r'sample_rate\s*=\s*([\d.]+)', (folder / 'params.py').read_text(encoding='utf-8'))[1])
+
+def replay(results: list[Path], lengths: list[int], bins: int = 400) -> dict:
+    """How much every unit fires from the beginning to the end, and how the tissue moves. lengths: samples of the probe in each recording.
+        seconds     how long each recording is
+        bins        pieces of each recording, all about as long
+        rates       {"0 12": one digit for each piece} by the number of the folder and of the unit. 9 is as much as this unit ever fires,
+                    apart from its highest 5 %
+        moves       for each folder {at: heights in µm, by: [µm for each of the heights] for each piece}, or None. Above 0 is towards
+                    the base of the probe"""
+    there = [folder for folder in results if (folder / 'spike_clusters.npy').exists()]      # a shank can be without a sort
+    fs, lengths = rate_of(there[0]), np.asarray(lengths, float)
+    parts = np.maximum(np.rint(bins * lengths / lengths.sum()), 1).astype(int)
+    starts, first = np.cumsum([0, *lengths[:-1]]), np.cumsum([0, *parts[:-1]])
+    rates, moves = {}, []
+    for i, folder in enumerate(results):
+        if folder not in there:
+            moves.append(None)
+            continue
+        times, clusters = (np.load(folder / f'spike_{name}.npy').ravel() for name in ('times', 'clusters'))
+        if len(times):
+            where = np.clip(np.searchsorted(starts, times, 'right') - 1, 0, None)
+            piece = first[where] + np.clip(((times - starts[where]) / lengths[where] * parts[where]).astype(int), 0, parts[where] - 1)
+            count = np.bincount(clusters * parts.sum() + piece, minlength=(clusters.max() + 1) * parts.sum()).reshape(-1, parts.sum())
+            numbers = np.flatnonzero(count.any(axis=1))
+            most = np.maximum(np.quantile(count[numbers], .95, axis=1), 1)
+            digits = np.clip(np.rint(9 * count[numbers] / most[:, None]), 0, 9).astype('uint8') + ord('0')
+            rates |= {f'{i} {number}': row.tobytes().decode() for number, row in zip(numbers.tolist(), digits)}
+        middle = np.concatenate([start + (np.arange(n) + .5) * length / n for start, length, n in zip(starts, lengths, parts)])
+        moves.append(tissue(folder, middle))
+    return {'seconds': (lengths / fs).round(2).tolist(), 'bins': parts.tolist(), 'rates': rates, 'moves': moves}
+
+def tissue(folder: Path, samples: np.ndarray) -> dict | None:
+    """Where the tissue was at these samples, against where the sort has put it. Kilosort takes what was at y - dshift and calls it y, so
+    a unit really was at y - dshift. None if the sort did not correct drift."""
+    ops = np.load(folder / 'ops.npy', allow_pickle=True).item()
+    if ops.get('dshift') is None:
+        return None
+    shifts = np.asarray(ops['dshift'], float)
+    batch = np.clip(samples // ops['batch_size'], 0, len(shifts) - 1).astype(int)
+    return {'at': np.ravel(ops.get('yblk', [0.0]))[:shifts.shape[1]].tolist(), 'by': (-shifts[batch]).round(1).tolist()}
+
+BEFORE, AFTER = .001, .002      # s. What to show around a spike
+AROUND = 12                     # contacts
+
+def unit(folder: Path, number: int, concat: Path | None, contacts: np.ndarray) -> dict:
+    """What the spikes of a unit look like. concat: the joined recording, None if it is not there. contacts: see geometry().
+        spikes, seconds
+        early       how many of its spikes come less than 2 ms after the one before, as a part of all
+        lags        how many pairs of its spikes are 0 to 1 ms apart, 1 to 2 ms and so on, up to 50 ms
+        sizes       for every contact how large the mean of up to 300 spikes is in µV, from its lowest to its highest point. Or None
+        waves       {contact: that mean} for the contacts that are around the largest one
+        fs          samples per second of it"""
+    fs, times = rate_of(folder), np.load(folder / 'spike_times.npy').ravel()
+    last = int(times.max(initial=0))
+    times = np.sort(times[np.load(folder / 'spike_clusters.npy').ravel() == number])
+    lags, step = np.zeros(50, int), 1
+    while step < len(times):
+        apart = (times[step:] - times[:-step]) / fs * 1000
+        if not (apart < 50).any():
+            break
+        lags += np.histogram(apart, 50, (0, 50))[0]
+        step += 1
+    seen = wave(concat, times, fs) if concat and len(times) else None
+    sizes = np.zeros(len(contacts)) if seen is None else np.ptp(seen, axis=0)
+    away = np.where(contacts[:, 2] == contacts[sizes.argmax(), 2], np.hypot(*(contacts - contacts[sizes.argmax()]).T[:2]), np.inf)
+    near = [int(i) for i in np.argsort(away, kind='stable')[:AROUND] if away[i] < np.inf]
+    return {'spikes': len(times), 'seconds': last / fs, 'early': float((np.diff(times) < .002 * fs).sum() / max(len(times), 1)), 'lags': lags.tolist(),
+            'fs': fs, 'sizes': None if seen is None else sizes.round(1).tolist(), 'waves': {} if seen is None else {i: seen[:, i].round(1).tolist() for i in near}}
+
+def wave(concat: Path, times: np.ndarray, fs: float, most: int = 300) -> np.ndarray:
+    """The mean waveform of these spikes on every contact in µV, from the joined recording: samples × contacts. What all contacts have
+    in common is taken out of each sample, and what was there just before the spike."""
+    about = json.loads((concat / 'binary.json').read_text(encoding='utf-8'))['kwargs']
+    channels, before, after = about['num_channels'], round(BEFORE * fs), round(AFTER * fs)
+    file = concat / 'traces_cached_seg0.raw'
+    samples = file.stat().st_size // 2 // channels
+    times = times[(times >= before) & (times + after <= samples)]
+    total = np.zeros((before + after, channels))
+    chosen = times[np.linspace(0, len(times) - 1, min(len(times), most)).astype(int)] if len(times) else times
+    with open(file, 'rb') as joined:
+        for time in chosen.tolist():
+            joined.seek((time - before) * channels * 2)
+            piece = np.frombuffer(joined.read((before + after) * channels * 2), '<i2').reshape(-1, channels).astype(float)
+            total += piece - np.median(piece, axis=1, keepdims=True)
+    total = total / max(len(chosen), 1) * np.ravel(about.get('gain_to_uV') or 1.0)
+    return total - total[:before // 2].mean(axis=0)
 
 # ── The probe ─────────────────────────────────────────────────
 

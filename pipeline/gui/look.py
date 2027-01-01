@@ -389,6 +389,10 @@ def units(config: dict, probe: str) -> list[dict]:
         raise FileNotFoundError(f'no results of a sort of {probe}')
     return results.units(found)
 
+@kept(lambda config, probe: [*sort_files(config, probe), *(folder / 'ops.npy' for folder in sort_results(probe, where(probe, config)))])
+def _replay(config: dict, probe: str, lengths: tuple) -> dict:
+    return results.replay(list(sort_results(probe, where(probe, config))), lengths)
+
 # ── What the page shows of it ─────────────────────────────────
 
 def used(run: Run) -> list[str]:
@@ -433,22 +437,48 @@ def has_result(run: Run, step: str, probe: str) -> bool:
     job = run.jobs.get((step, probe))
     return bool(job) and job.state in ('done', 'out of date') and job.why != OLD_SYNC
 
-def probe(run: Run, name: str) -> dict:
-    """The contacts of a probe and, once it is sorted, its units: [x from the left edge of the shank, height above the tip, shank,
-    good, number, spikes]."""
+def probe_file(run: Run, name: str) -> dict | None:
+    """How a probe is built: from its joined recording, or else from a raw one."""
     concat = where(name, run.config)['local_output'] / name / 'concat'
     if any(concat.glob('probe*.json')):
-        made = results.read_probe(concat)
-    else:
-        path = next((session.path for session in run.sessions if not session.missing and name in streams_in(session.path)), None)
-        if path is None:
-            return {'contacts': [], 'units': None}
-        made = get_layout(path, name).to_dict()
+        return results.read_probe(concat)
+    path = next((session.path for session in run.sessions if not session.missing and name in streams_in(session.path)), None)
+    return None if path is None else get_layout(path, name).to_dict()
+
+def probe(run: Run, name: str) -> dict:
+    """The contacts of a probe and, once it is sorted, its units: [x from the left edge of the shank, height above the tip, shank,
+    good, number, spikes, number of its folder]."""
+    made = probe_file(run, name)
+    if made is None:
+        return {'contacts': [], 'units': None}
     seen = results.geometry(made)
     left, tip = seen.pop('left'), seen.pop('tip')
     found = units(run.config, name) if has_result(run, 'sort', name) else None
+    folders = [folder.name for folder in sort_results(name, where(name, run.config))]
     return seen | {'units': found and [[round(unit['x'] - left[min(unit['shank'], len(left) - 1)], 1), round(unit['y'] - tip, 1), unit['shank'],
-                                        unit['good'], unit['id'], unit['spikes']] for unit in found]}
+                                        unit['good'], unit['id'], unit['spikes'], folders.index(unit['folder'])] for unit in found]}
+
+def replay(run: Run, name: str) -> dict:
+    """See results.replay(), with the names of the recordings. Only for a sort that fits the recordings as they are now, because they are what you see it go through."""
+    lengths = [length for _, length in recorded(run, 'sort', name)]
+    if run.jobs['sort', name].state != 'done' or not lengths or None in lengths:
+        raise ValueError("The sort does not say which recordings it was made from")
+    found = _replay(run.config, name, tuple(lengths))
+    tip = results.geometry(probe_file(run, name))['tip']
+    return found | {'names': [name for name, _ in recorded(run, 'sort', name)], 'moves': [one and one | {'at': [height - tip for height in one['at']]} for one in found['moves']]}
+
+def unit(run: Run, name: str, number: int, folder: int) -> dict:
+    """See results.unit(). The contacts are in the same order as in probe()."""
+    concat = where(name, run.config)['local_output'] / name / 'concat'
+    return results.unit(list(sort_results(name, where(name, run.config)))[folder], number, concat if is_joined(concat) else None,
+                        np.array(results.geometry(probe_file(run, name))['contacts']))
+
+def clock(run: Run, name: str) -> list[dict]:
+    """See results.spread(). One for each recording, with the name of its session."""
+    names, periods, _ = by_session(run, name)
+    short = {PureWindowsPath(session.path).name: session.name for session in run.sessions}
+    found = results.spread(np.load(where(name, run.config)['local_output'] / name / 'sync_map.npy'), periods)
+    return [one | {'name': short.get(names[int(i)], names[int(i)]) if names else str(n + 1)} for n, (one, i) in enumerate(zip(found, periods[:, 0]))]
 
 def early_ends(run: Run, name: str) -> list[str]:
     """Where a probe or the ADC stopped before the other, which is no fault."""

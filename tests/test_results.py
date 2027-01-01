@@ -180,3 +180,77 @@ def test_no_file_stays_open(tmp_path, three, synced, full):
         file.rename(file.with_suffix('.away'))          # fails on Windows if it is open
     shutil.rmtree(tmp_path)
     assert len(kept) == 5
+
+
+# ── A closer look ─────────────────────────────────────────────
+
+def test_how_the_pulses_land(synced):
+    """One pulse of the second recording is heard 300 µs too late, so the other two beside it seem to be early."""
+    folder, lengths = synced
+    periods, pulses = results.periods(folder, lengths), np.load(folder / 'sync_map.npy')
+    before = results.spread(pulses, periods)
+    assert [sum(one['counts']) + sum(one['outside']) for one in before] == [one['pulses'] for one in before]
+    assert all(one['gains'] is None and one['limit'] == 50 and abs(one['worst'][0]) < 50 for one in before)      # too short for a speed
+    inside = np.flatnonzero((pulses[:, 1] > periods[1, 1]) & (pulses[:, 1] < periods[1, 2]))
+    moved = inside[len(inside) // 2]
+    pulses[moved, 0] += 300e-6
+    after = results.spread(pulses, periods)
+    assert after[0]['counts'] == before[0]['counts'] or after[0]['limit'] > 50
+    by, at = after[1]['worst']
+    assert by == pytest.approx(300, abs=50) and at == pytest.approx(pulses[moved, 1] - periods[1, 1])
+
+
+def test_how_fast_the_clock_runs():
+    """A probe that is 10 ppm fast gains 36 ms in an hour."""
+    adc = np.arange(0, 3600, 1.0)
+    one, = results.spread(np.column_stack([adc * (1 + 1e-5), adc]), np.array([[0, 0.0, 3600.0]]))
+    assert one['gains'] == pytest.approx(36) and one['worst'][0] == pytest.approx(0, abs=.01) and one['pulses'] == 3596      # without the edges
+
+
+def sort_at(folder, times, clusters, **ops):
+    write_sort(folder, times, np.zeros(len(times)), np.full(len(times), 300.0), clusters, good=[0])
+    (folder / 'params.py').write_text("dat_path = r'C:\\data.raw'\nsample_rate = 30000.0\n")
+    np.save(folder / 'ops.npy', {'dshift': None, **ops}, allow_pickle=True)
+    return folder
+
+
+def test_a_replay(tmp_path):
+    """Two recordings of 30 and 10 s. Unit 0 fires only in the second one, unit 3 from the 15th to the 20th second. The tissue is pushed
+    up by 20 µm in the middle of it."""
+    times = np.r_[np.linspace(30.01, 39.99, 500), np.linspace(15.01, 19.99, 100)] * 30000
+    shift = np.zeros((20, 3))
+    shift[10:] = [-10, -20, -30]
+    folder = sort_at(tmp_path / 'sort', times, [0] * 500 + [3] * 100, dshift=shift, yblk=np.array([100.0, 300, 500]), batch_size=60000)
+    seen = results.replay([folder, tmp_path / 'nothing'], [900_000, 300_000], bins=40)
+    assert seen['seconds'] == [30, 10] and seen['bins'] == [30, 10] and seen['rates'].keys() == {'0 0', '0 3'}
+    assert seen['rates']['0 0'][:30] == '0' * 30 and set(seen['rates']['0 0'][30:]) <= {'8', '9'}
+    assert seen['rates']['0 3'] == '0' * 15 + '9' * 5 + '0' * 20
+    moves, nothing = seen['moves']
+    assert nothing is None and moves['at'] == [100, 300, 500]
+    assert moves['by'][19] == [0, 0, 0] and moves['by'][20] == [10, 20, 30] and len(moves['by']) == 40
+    assert results.replay([sort_at(tmp_path / 'still', times, [0] * 600)], [1_200_000])['moves'] == [None]
+
+
+def test_the_spikes_of_a_unit(tmp_path):
+    """A spike of 100 µV on contact 10 and of 40 µV on the one beside it, in a recording where all contacts hum together."""
+    folder, concat = tmp_path / 'sort', tmp_path / 'concat'
+    concat.mkdir()
+    (concat / 'binary.json').write_text(json.dumps({'kwargs': {'num_channels': 384, 'gain_to_uV': [.5] * 384}}))
+    traces = np.repeat(np.rint(500 * np.sin(np.arange(60000) / 40))[:, None], 384, axis=1).astype('<i2')
+    times = np.r_[20, np.arange(1000, 59000, 300), 1030, 59999]      # 10 ms apart, one 1 ms after another, two at the edges
+    for time in times[1:-1]:
+        traces[time:time + 5, 10] -= 200
+        traces[time:time + 5, 11] -= 80
+    traces.tofile(concat / 'traces_cached_seg0.raw')
+    order = np.argsort(times)
+    sort_at(folder, np.r_[times[order], 5000], [0] * len(times) + [1])
+    positions, shanks = np.load(folder / 'channel_positions.npy'), np.load(folder / 'channel_shanks.npy')
+    contacts = np.column_stack([positions[:, 0] - shanks * 250, positions[:, 1], shanks])
+    unit = results.unit(folder, 0, concat, contacts)
+    assert unit['spikes'] == len(times) and unit['early'] == pytest.approx(1 / len(times))
+    assert unit['lags'][:12] == [0, 1, 0, 0, 0, 0, 0, 0, 0, 1, unit['lags'][10], 0] and unit['lags'][10] > 180
+    assert unit['sizes'][10] == pytest.approx(100, abs=2) and unit['sizes'][11] == pytest.approx(40, abs=1) and max(unit['sizes'][12:]) < 1
+    assert len(unit['waves']) == results.AROUND and {10, 11} < unit['waves'].keys()
+    assert np.argmin(unit['waves'][10]) == pytest.approx(30, abs=5) and min(unit['waves'][10]) == pytest.approx(-100, abs=2)
+    away = results.unit(folder, 0, None, contacts)
+    assert away['sizes'] is None and away['waves'] == {} and away['lags'] == unit['lags']

@@ -236,6 +236,23 @@ def session(of: str) -> dict:
 def probe(of: str, probe: str) -> dict:
     return look.probe(look_at(path_of(of), runner.line()), probe)
 
+def replay(of: str, probe: str) -> dict:
+    return look.replay(look_at(path_of(of), runner.line()), probe)
+
+def unit(of: str, probe: str, unit: str, folder: str) -> dict:
+    return look.unit(look_at(path_of(of), runner.line()), probe, int(unit), int(folder))
+
+def clock(of: str, probe: str) -> dict:
+    """How the pulses of a probe land, and whether there is a plot over time."""
+    run = look_at(path_of(of), runner.line())
+    return {'recordings': look.clock(run, probe), 'plot': drift_plot(run, probe).exists()}
+
+def drift_plot(run: look.Run, probe: str) -> Path:
+    """The picture that the sync has made."""
+    if probe not in run.probes:
+        raise LookupError(f"There is no {probe}")
+    return look.where(probe, run.config)['local_output'] / probe / 'sync_drift.png'
+
 def space(of: str) -> list[str]:
     return view.space(look_at(path_of(of), runner.line()))
 
@@ -468,10 +485,10 @@ def in_words(exc: BaseException) -> str:
 
 # ── The server ────────────────────────────────────────────────
 
-ASK = {'sessions': sessions, 'session': session, 'probe': probe, 'space': space, 'log': log}
+ASK = {'sessions': sessions, 'session': session, 'probe': probe, 'replay': replay, 'unit': unit, 'clock': clock, 'space': space, 'log': log}
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2',
          '.svg': 'image/svg+xml'}
-FILES = {'/': 'page.html'} | {f'/{name}': name for name in ('page.js', 'draw.js', 'probe.js', 'style.css', 'archivo.woff2', 'icon.svg')}
+FILES = {'/': 'page.html'} | {f'/{name}': name for name in ('page.js', 'draw.js', 'probe.js', 'plots.js', 'replay.js', 'style.css', 'archivo.woff2', 'icon.svg')}
 
 class Answer(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'       # keeps the connection, so a question every second costs nothing
@@ -507,6 +524,8 @@ class Answer(BaseHTTPRequestHandler):
             return self.send(200, KINDS[Path(FILES[where.path]).suffix], (HERE / FILES[where.path]).read_bytes())
         if what == 'folder':
             return self.send(200, 'text/plain', whose())
+        if what == 'drift.png':
+            return self.picture(said.get('of', ''), said.get('probe', ''))
         if what not in ASK:
             return self.tell(404, {'error': 'Not here'})
         try:
@@ -514,6 +533,12 @@ class Answer(BaseHTTPRequestHandler):
             self.tell(200, {'found': found, 'late': late})
         except Exception as exc:
             self.tell(200, {'error': in_words(exc), 'late': False})
+
+    def picture(self, of: str, probe: str) -> None:
+        try:
+            self.send(200, 'image/png', drift_plot(look_at(path_of(of), runner.line()), probe).read_bytes())
+        except (OSError, ValueError, LookupError) as exc:
+            self.tell(404, {'error': in_words(exc)})
 
     def do_POST(self) -> None:
         size = int(self.headers.get('Content-Length') or 0)

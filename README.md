@@ -62,6 +62,18 @@ gui
 
 `viz` shows when something happened, and this page shows where: each probe stands upright, and every dot is a unit at the height where the sort has found it. Strong dots are good units, pale ones are not. Point at a dot to see its number and its spikes.
 
+To look closer:
+
+- **Play** shows the whole session in 20 seconds: every unit lights up when it fires, and moves with the tissue. Click on a recording to go there. The space bar stops and goes on, the arrow keys go back and forth, and Escape ends it.
+- **Click on a dot** to see the mean spike of this unit on the contacts around it, how often it fires, and how often it fires again too early to be one neuron. The contacts that hear it light up on the probe. The arrow keys go to the next good unit above or below.
+- **Click on the clock** to see how early or late every sync pulse lands, and when the worst one was.
+- **Point at another session in the list** to see its good units as rings over these. More rings than strong dots at a height means that there were more good units there. It does not say which of them are the same neuron.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/play_dark.png">
+  <img alt="The same page while it plays: most dots are faint, and those of the units that fire at this moment are large and strong (made-up data)" src="docs/play_light.png">
+</picture>
+
 The first time, the page asks for three folders: where your recordings are, where the results go, and where to copy them. After that there is only one thing to do:
 
 1. New recordings show up in the list by themselves. Those of one animal on one day are one session.
@@ -73,7 +85,7 @@ Each probe has one large number, and two lines below it:
 | | What it says |
 |---|---|
 | large number | the good units. While the recordings are joined or sorted, how far that is, and the probe fills from its tip |
-| Clock | how far the sync pulses still land from those of the ADC after `sync` |
+| Clock | how far the sync pulses still land from those of the ADC after `sync`. Click on it for more |
 | Server | whether the results are copied |
 
 If something fails, it is red and says why. **Continue** does again only what is missing.

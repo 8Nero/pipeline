@@ -82,7 +82,7 @@ def row(run: Run, step: str, probe: str, what: str, done: str, title: str = '') 
     job, is_now = run.jobs[step, probe], tone(run, step, probe)
     says = {'done': done, 'run': job.shows or 'now', 'bad': 'failed' if job.state == 'failed' else job.shows or 'wrong',
             'old': 'stopped' if job.state == 'stopped' else 'deleted' if job.state == 'removed' else 'out of date', 'wait': 'waits', 'todo': '–'}[is_now]
-    return {'what': what, 'says': says, 'tone': is_now, 'why': reason(run, step, probe), 'title': title}
+    return {'what': what, 'says': says, 'tone': is_now, 'why': reason(run, step, probe), 'title': title, 'opens': ''}
 
 def found(run: Run, probe: str) -> dict:
     """The large number: what the sort has found, or how far it is."""
@@ -108,12 +108,13 @@ def filled(run: Run, probe: str) -> float | None:
 
 def probe_of(run: Run, probe: str) -> dict:
     off = probe in run.off
-    seen = {'name': probe, 'label': probe_label(probe), 'colour': colour(run.probes, probe), 'off': off, 'part': None, 'rows': [], 'note': ''}
+    seen = {'name': probe, 'label': probe_label(probe), 'colour': colour(run.probes, probe), 'off': off, 'part': None, 'plays': False, 'rows': [], 'note': ''}
     if off or not any(name == probe for _, name in run.jobs):
         return seen | {'big': '', 'small': 'Left out' if off else 'Not in these recordings', 'tone': 'todo', 'why': '', 'again': False}
     sync = run.jobs['sync', probe]
-    seen |= found(run, probe) | {'part': filled(run, probe)}
-    seen['rows'].append(row(run, 'sync', probe, 'Clock', sync.shows or 'synced', CLOCK))
+    seen |= found(run, probe) | {'part': filled(run, probe), 'plays': tone(run, 'sort', probe) == 'done' and bool(run.jobs['sort', probe].record.get('recordings'))}
+    opens = 'clock' if look.has_result(run, 'sync', probe) else ''
+    seen['rows'].append(row(run, 'sync', probe, 'Clock', sync.shows or 'synced', CLOCK) | {'opens': opens})
     if tone(run, 'sort', probe) == 'done' and tone(run, 'join', probe) in ('bad', 'old', 'run'):        # the sort is fine without it
         seen['rows'].append(row(run, 'join', probe, 'EEG', 'made'))
     if tone(run, 'align', probe) in ('bad', 'old', 'run') and run.jobs['align', probe].why != OLD_SYNC:
