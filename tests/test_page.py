@@ -74,7 +74,7 @@ class Window:
             try:
                 if found := true():
                     return found
-            except (IndexError, KeyError, StopIteration, OSError):
+            except (IndexError, KeyError, StopIteration, OSError, TypeError):      # TypeError: a config that is still empty
                 pass
             assert time.monotonic() < end, f'waited too long. The page says: {self.words(self.tags[0])}'
             await asyncio.sleep(.02)
