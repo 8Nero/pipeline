@@ -7,8 +7,8 @@ import * as replay from '/replay.js'
 import * as setup from '/setup.js'
 
 const my = {open: decodeURIComponent(location.hash.slice(1)), list: null, seen: null, probes: {}, space: [], log: null, sheet: null, asks: null, ripe: true,
-  says: '', late: false, busy: '', trouble: '', adding: false, pointed: {}, size: [0, 0], turn: 0, following: null,
-  play: null, unit: null, clock: null, other: null, time: null,       // what moves or is looked at closely: see "A closer look" and "Time"
+  says: '', late: false, busy: '', trouble: '', adding: false, pointed: {}, size: [0, 0], turn: 0, following: null, doing: false,
+  play: null, unit: null, clock: null, other: null, time: null, again: null,       // what moves or is looked at closely: see "A closer look" and "Time"
   first: null}        // whether the folders are chosen for the first time now
 const pictures = new Map(), areas = new Map()     // what was drawn already, and where the dots of each probe are
 
@@ -29,7 +29,7 @@ async function readList() {
     if (my.first) begin()
   }
   my.slow = late
-  if (!found.sessions.some(one => one.id === my.open) && !my.open.startsWith('line:')) {
+  if (!my.doing && !found.sessions.some(one => one.id === my.open) && !my.open.startsWith('line:')) {
     const first = found.sessions.find(one => one.tone === 'run') ?? found.sessions[0]
     open(first?.id ?? '')
   }
@@ -43,6 +43,7 @@ async function readSession() {
     const {found, late} = await ask('session', {of: id})
     if (turn !== my.turn || id !== my.open) return
     Object.assign(my, {late, trouble: '', seen: found ?? my.seen})
+    if (found && my.again?.done) my.again.fresh = true
   } catch (error) {
     if (turn !== my.turn || id !== my.open) return
     Object.assign(my, {trouble: error.message, seen: null})
@@ -106,20 +107,25 @@ const refresh = () => soon.forEach(again => again())
 
 // Clicks go to the server one after the other. So a start comes after the folder that you have typed just before, and does not happen
 // if that folder was refused.
+const CLOSES = ['recording', 'probe', 'start', 'again', 'both', 'remove']      // the server ends viz before these
 let last = Promise.resolve(true)
 function act(verb, said = {}, {busy = '', needs = false, then} = {}) {
   const of = my.open, turn = last
   return last = (async () => {
     const worked = await turn
     if (needs && !worked) return true
+    my.doing = true         // new recordings can get another name now
     if (busy) { my.busy = busy; paint() }
+    if (CLOSES.includes(verb)) aside(of)
     let answer
     try {
       const id = of.startsWith('new:') && my.following?.[0] === of ? my.following[1] : of
       answer = await (await fetch(`/${verb}`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({of: id, ...said})})).json()
     } catch { answer = {error: 'The page has no connection. Start it again with the command gui'} }
     my.busy = ''
+    my.doing = false
     my.turn++
+    if (my.again) Object.assign(my.again, {of: answer.id ?? my.again.of, done: true})
     say(answer.error)
     if (answer.id && answer.id !== of) {
       my.following = [of, answer.id]        // new recordings are a session now
@@ -152,6 +158,7 @@ function open(id, same = false) {
   Object.assign(my, {open: id, seen: same ? my.seen : null, asks: null, trouble: '', adding: false, late: false, space: [], log: null, play: null, unit: null, clock: null, other: null, turn: my.turn + 1})
   if (!same) my.sheet = null
   my.time = null
+  if (!same) my.again = null
   history.replaceState(null, '', id ? `#${encodeURIComponent(id)}` : '#')
   refresh()
   paint()
@@ -203,14 +210,23 @@ const end = () => { my.play = null; paint() }
 
 // ── Time ──────────────────────────────────────────────────────
 // viz shows when, and stands beside the probes. It is a page of its own, from when.py, and both tell each other what you look at.
+// A sort needs the files and the graphics card for itself. So viz steps aside, and comes back to the same moment when it is over.
 
 const dark = matchMedia('(prefers-color-scheme: dark)')
 
-async function time() {
-  if (my.time) { my.time = my.play = null; return paint() }
-  const id = my.open, mine = my.time = {address: '', ready: false, later: []}
+// From one picture to the next without a jump, where the browser can
+function glide() {
+  if (!document.startViewTransition || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return paint()
+  document.startViewTransition(() => { paintNow(); paintNow() }).ready.catch(() => {})      // the second time with the size that is left
+}
+
+async function time(at) {
+  my.again = null
+  if (my.time) { my.time = my.play = null; return glide() }
+  const id = my.open, mine = my.time = {address: '', ready: false, later: [], at: 0}
   my.play = null
-  paint()
+  if (at > 0) tell({time: at})
+  glide()
   try {
     const {address} = await wait('time', {of: id, theme: dark.matches ? 'dark' : 'light'})
     if (my.time !== mine) return
@@ -224,6 +240,16 @@ async function time() {
     if (!mine.address) my.time = null
   }
   paint()
+}
+
+function aside(of, done = false) {
+  if (my.time && my.open === of) { my.again = {of, at: my.time.at, done}; my.time = my.play = null; glide() }
+  else if (my.again) Object.assign(my.again, {done, fresh: false})
+}
+
+function back() {
+  const {again, seen} = my
+  if (again?.fresh && again.of === my.open && seen?.timed && !my.time && !my.asks && !my.busy) time(again.at)
 }
 
 // What viz should show: {unit: [plot, number]}, or nothing of it with [], and {time, span, sync}
@@ -242,6 +268,7 @@ addEventListener('message', event => {
   const {ready, time, playing, selection} = event.data
   if (ready) { mine.ready = true; mine.later.splice(0).forEach(tell); paint() }
   if (playing != null) mine.playing = playing
+  if (time != null) mine.at = time
   if (mine.replay && (time != null || playing != null)) {      // while viz plays, the units light up here too
     if (time != null) mine.replay.at = Math.max(0, Math.min(time, mine.replay.all * .9999))
     my.play = mine.playing ? mine.replay : null
@@ -252,7 +279,7 @@ addEventListener('message', event => {
   const unit = probe && my.probes[`${my.open} ${probe}`]?.units?.find(one => one[6] * SHANK + one[4] === number)
   if (unit && !(my.unit?.probe === probe && same(my.unit.unit, unit))) look(probe, unit)
 })
-dark.addEventListener('change', () => { if (my.time) { my.time = null; time() } })
+dark.addEventListener('change', () => { if (my.time) { const {at} = my.time; my.time = null; time(at) } })
 
 const figure = name => document.querySelector(`.probe[data-name="${CSS.escape(name)}"] .figure`)
 
@@ -353,7 +380,7 @@ function top(seen) {
         !my.busy && my.space.map(words => h('small.bad', {}, words))),
       verb && h(`button.main${verb === 'open' ? '.calm' : ''}`, {disabled: Boolean(my.busy), onclick: () => act(verb, {}, {busy: GO[verb], needs: verb === 'start'})}, words)),
     recordings(seen),
-    h('div.more', {}, seen.timed && h('button', {key: 'time', title: 'The EEG and the spikes over time, in viz', onclick: time, 'aria-expanded': String(Boolean(my.time))}, 'viz'),
+    h('div.more', {}, (seen.timed || seen.locked) && h('button', {key: 'time', disabled: !seen.timed, title: seen.timed ? 'The recordings, the ADC and the spikes over time, in viz' : my.again ? 'viz comes back when this is done' : 'viz can open again when this is done', onclick: () => time(), 'aria-expanded': String(Boolean(my.time))}, 'viz'),
       my.play && !my.time && h('button', {key: 'end', onclick: end}, 'End'),
       !my.time && seen.probes.some(one => one.plays) && h('button', {key: 'play', disabled: Boolean(my.busy), title: 'See the units fire, from the beginning to the end', onclick: play}, my.play?.on ? 'Pause' : my.play ? 'Go on' : 'Play'),
       h('button', {onclick: my.sheet?.kind === 'log' ? close : sheet('log'), 'aria-expanded': String(my.sheet?.kind === 'log')}, 'Log'),
@@ -378,9 +405,9 @@ function recordings(seen) {
     if (to >= 0 && to < own.length) act('recording', {recording: one.path, to})
     else if (event.key === 'Delete' && own.length > 1) act('recording', {recording: one.path})
   }
-  const there = i => my.time ? tell({time: my.time.replay.long.slice(0, i).reduce((a, b) => a + b, 0)}) : (replay.jump(my.play, i), light(), paint())
+  const there = i => my.time ? tell({time: own[i].at}) : (replay.jump(my.play, i), light(), paint())
   return h('ol.recordings', {'aria-label': 'Recordings'}, own.map((one, i) => h(`li${one.missing ? '.bad' : ''}${i === playing ? '.playing' : ''}`, {
-    key: one.path, title: one.missing || one.path, onclick: my.play || my.time?.replay ? () => there(i) : null, draggable: can && own.length > 1 ? 'true' : null, tabindex: can && own.length > 1 ? 0 : null, onkeydown: can ? keys(one, i) : null,
+    key: one.path, title: one.missing || one.path, onclick: my.play || my.time?.ready ? () => there(i) : null, draggable: can && own.length > 1 ? 'true' : null, tabindex: can && own.length > 1 ? 0 : null, onkeydown: can ? keys(one, i) : null,
     ondragstart: event => event.dataTransfer.setData('text/plain', one.path), ondragover: event => can && event.preventDefault(),
     ondrop: event => { event.preventDefault(); const path = event.dataTransfer.getData('text/plain'); if (own.some(o => o.path === path) && path !== one.path) act('recording', {recording: path, to: i}) }},
     one.name, h('small', {}, i === playing ? `${span(at)} of ${one.long}` : one.long), can && own.length > 1 && h('button.x', {'aria-label': `Leave out ${one.name}`, title: 'Leave out', tabindex: -1, onclick: () => act('recording', {recording: one.path})}))),
@@ -464,7 +491,7 @@ function stage() {
   const largest = dotSize(seen.probes.map(one => my.probes[`${my.open} ${one.name}`]).filter(found => found?.units), size)
   return h('article', {key: 'stage'}, top(seen),
     h('div.both', {class: my.time ? 'timed' : ''}, h('div.probes', {style: `--many:${many}`}, seen.probes.map(one => probe(one, seen, size, largest))),
-      my.time && h('div.time', {key: 'time'}, !my.time.ready && h('p.note', {key: 'wait'}, 'Starting viz …'), my.time.address && h('iframe', {key: my.time.address, src: my.time.address, title: 'viz: the session over time'}))),
+      my.time && h('div.time', {key: 'time'}, !my.time.ready && h('p.note', {key: 'wait'}, 'Starting viz …'), my.time.address && h('iframe', {key: my.time.address, class: my.time.ready ? 'ready' : '', src: my.time.address, title: 'viz: the session over time'}))),
     (seen.adc || seen.adc_blocks.length > 0) && h(`div.adc.${seen.adc?.tone ?? ''}`, {key: 'adc'}, h('b', {}, 'ADC'), blocks(seen.adc_blocks),
       seen.adc && h('span', {}, seen.adc.says, seen.adc.why && h('small', {}, seen.adc.why), seen.adc.tone === 'bad' && h('button', {onclick: sheet('log', 'OneBox-ADC')}, 'Show the log'))))
 }
@@ -537,7 +564,7 @@ function clockSheet() {
   return [found.recordings.map((one, i) => h('section', {key: i}, h('h3', {}, one.name), one.pulses ? pulses(one) : null, one.outside[0] + one.outside[1] > 0 && h('p.bad', {}, `${one.outside[0] + one.outside[1]} land farther away`),
     facts([['Pulses', one.pulses.toLocaleString('en')], one.worst && ['Worst', `${Math.abs(one.worst[0]) >= 1000 ? `${(Math.abs(one.worst[0]) / 1000).toFixed(1)} ms` : `${Math.round(Math.abs(one.worst[0]))} µs`} ${one.worst[0] < 0 ? 'early' : 'late'}, at ${span(one.worst[1])}`, 'Since the start of this recording'],
       one.gains !== null && ['Probe clock', `${Math.abs(one.gains) < .05 ? 'as fast as the ADC' : `${Math.abs(one.gains).toFixed(1)} ms per hour ${one.gains > 0 ? 'fast' : 'slow'}`}`, 'Before the correction']].filter(Boolean)), one.worst && seen.timed && h('button.quiet', {onclick: async () => {
-      const go = {time: one.worst[2], span: .5, sync: my.sheet.probe}
+      const go = {time: one.worst[2], span: .5, sync: true}
       if (!my.time) time()
       tell(go)
     }}, 'See it in viz'))),
@@ -568,7 +595,8 @@ function paintNow() {
   const now = document.querySelector('.lines')
   if (now && now !== old && my.sheet.probe) (now.querySelector('.bad') ?? now.lastElementChild).scrollIntoView({block: 'center'})      // what went wrong
   else if (now && (end || now !== old)) now.scrollTop = now.scrollHeight
-  if (my.time && my.seen && !my.seen.timed) my.time = my.play = null       // it is being sorted again
+  if (my.time && my.seen && !my.seen.timed) aside(my.open, true)       // it is being sorted again
+  back()
   light()
   cover()
   document.title = my.seen ? `${my.seen.name}` : 'Pipeline'

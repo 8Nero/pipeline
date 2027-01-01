@@ -446,9 +446,9 @@ def do(verb: str, of: str = '', **said) -> dict:
     elif verb == 'stop':        # does not wait for anything
         stop(path_of(of))
     elif verb in CHANGES:
-        path = settle(of)
         if verb != 'set':
-            when.close(path)        # Windows cannot replace a file that viz has open
+            when.close(path_of(of))        # Windows cannot replace a file that viz has open, and a sort needs the graphics card
+        path = settle(of)
         with lock_of(path):
             try:
                 found = CHANGES[verb](path, **said) or {}
@@ -598,6 +598,7 @@ def main():
     else:
         server = serve(port)        # from here on, whoever asks gets an answer
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        when.warm()
         print(f"The page is at {address}. Ctrl+C ends it, the runs go on.", flush=True)
     starting.close()
     if not args.no_browser:

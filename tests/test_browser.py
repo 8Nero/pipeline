@@ -274,7 +274,7 @@ def test_viz_beside_the_probes(finished, window):
     button(tab, 'viz').click()
     expect(tab.locator('iframe')).to_be_visible(timeout=90_000)
     expect(tab.locator('.time .note')).to_have_count(0, timeout=90_000)
-    (process, _, _), = when.SHOWN.values()
+    (process, *_), = when.SHOWN.values()
     figure = tab.frame_locator('iframe')
     expect(figure.locator('canvas, img').first).to_be_visible()
     told = []
@@ -296,5 +296,19 @@ def test_viz_beside_the_probes(finished, window):
 
     button(tab, 'viz').click()
     expect(tab.locator('iframe')).to_have_count(0)
+    button(tab, 'viz').click()          # it was still there
+    expect(tab.locator('iframe.ready')).to_be_visible(timeout=10_000)
+    assert [one[0] for one in when.SHOWN.values()] == [process]
+
+    # Anything that changes the session ends it, and it comes back at the same moment
+    tab.get_by_role('list', name='Recordings').get_by_role('listitem').nth(1).click()
+    tab.wait_for_timeout(1000)
+    tab.get_by_role('list', name='Recordings').get_by_role('listitem').first.press('Delete')
+    expect(tab.locator('iframe')).to_have_count(0)
+    expect(tab.locator('iframe.ready')).to_be_visible(timeout=90_000)
+    assert process.poll() is not None
+    (again, *_), = when.SHOWN.values()
+    button(tab, 'viz').click()
+    expect(tab.locator('iframe')).to_have_count(0)
     when.close()
-    assert process.poll() is not None and not when.SHOWN
+    assert again.poll() is not None and not when.SHOWN and not when.SPARE

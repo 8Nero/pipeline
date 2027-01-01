@@ -10,6 +10,7 @@ Everything has a tone, which gives it its colour: done, run, bad, old (Continue 
 """
 import re
 from datetime import datetime, timedelta
+from itertools import accumulate
 from pathlib import PureWindowsPath
 
 from ..status import OLD_SYNC, has_sort
@@ -260,9 +261,10 @@ def whole(run: Run, line: list[dict]) -> dict:
     if line_says['tone'] not in ('done', 'new'):        # before, there is nothing to see, and after that the units are the better picture
         for seen in probes:
             seen['blocks'] = blocks(run, seen['name'])
-    timed = any(look.has_result(run, 'sync', one['name']) and (look.has_result(run, 'sort', one['name']) or look.has_result(run, 'join', one['name'])) for one in probes)
+    timed = any(not one.missing for one in run.sessions) or any(look.has_result(run, 'sync', one['name']) and (look.has_result(run, 'sort', one['name']) or look.has_result(run, 'join', one['name'])) for one in probes)
+    starts = accumulate((one.seconds or 0 for one in run.sessions), initial=0)       # seconds, once they are joined
     return {'name': run.name, 'locked': run.locked, 'timed': timed and not run.locked, 'line': line_says,
             'adc_blocks': blocks(run, ADC) if line_says['tone'] not in ('done', 'new') and ADC in run.probes else [],
             'go': go(run, line), 'probes': probes, 'adc': adc_of(run), 'has_adc': ADC in run.probes,
-            'server': run.server, 'recordings': [{'path': one.path, 'name': one.name, 'missing': one.missing,
-                                                  'long': duration(one.seconds / 60) if one.seconds else ''} for one in run.sessions]}
+            'server': run.server, 'recordings': [{'path': one.path, 'name': one.name, 'missing': one.missing, 'at': at,
+                                                  'long': duration(one.seconds / 60) if one.seconds else ''} for one, at in zip(run.sessions, starts)]}

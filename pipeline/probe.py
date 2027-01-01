@@ -186,31 +186,33 @@ class Probe:
                 
                 log_rec(rec)
                 logger.debug(str(rec))
-                
-                # Extract sync events per recording segment
-                for i, found in enumerate(streams_in(session_path)[self.name]):
-                    numbers, times = (np.load(found.folder / file, mmap_mode='r') for file in ('sample_numbers.npy', 'timestamps.npy'))
-                    first, last, start, end = int(numbers[0]), int(numbers[-1]), float(times[0]), float(times[-1])
-                    samples, fs, (at, up) = found.samples, found.fs, edges_in(found)
-                    logger.debug(f'    segment {i}:')
-                    logger.debug(f'      cont timestamp interval: {start:.3f}, {end:.3f}')
-                    logger.debug(f'      cont sample_number interval: {first}, {last}')
-                    if len(at):
-                        logger.debug(f"      sync: {len(at)} edges, {at[0] / fs:.3f} to {at[-1] / fs:.3f} s after the start")
-                    else:
-                        logger.warning(f"No sync pulses in segment {i}")
-
-                    self.sources.append(session_path)
-                    self.lengths.append(samples)
-                    self.seconds.append(true_length(start, end, samples, fs))
-                    self.starts.append(start)
-                    self.pulses.append((at, up))
-                    self.lost.append(last - first + 1 - samples)
+                self.load_clock(session_path)
 
             if not self.recordings:
                 raise ValueError(f"No recordings of {probe_label(self.name)}")
             self.fs = self.recordings[0].get_sampling_frequency()
             logger.success(f"Loaded {len(self.recordings)} recording(s)")
+
+    def load_clock(self, session_path: str) -> None:
+        """The times and sync pulses of each recording in a session. Quick, because it does not read what was recorded."""
+        for i, found in enumerate(streams_in(session_path)[self.name]):
+            numbers, times = (np.load(found.folder / file, mmap_mode='r') for file in ('sample_numbers.npy', 'timestamps.npy'))
+            first, last, start, end = int(numbers[0]), int(numbers[-1]), float(times[0]), float(times[-1])
+            samples, fs, (at, up) = found.samples, found.fs, edges_in(found)
+            logger.debug(f'    segment {i}:')
+            logger.debug(f'      cont timestamp interval: {start:.3f}, {end:.3f}')
+            logger.debug(f'      cont sample_number interval: {first}, {last}')
+            if len(at):
+                logger.debug(f"      sync: {len(at)} edges, {at[0] / fs:.3f} to {at[-1] / fs:.3f} s after the start")
+            else:
+                logger.warning(f"No sync pulses in segment {i}")
+
+            self.sources.append(session_path)
+            self.lengths.append(samples)
+            self.seconds.append(true_length(start, end, samples, fs))
+            self.starts.append(start)
+            self.pulses.append((at, up))
+            self.lost.append(last - first + 1 - samples)
 
     def check_pulses(self) -> None:
         """Stop if a recording has no sync pulses, for example because a cable was loose, or if a part of it is missing."""
@@ -255,6 +257,15 @@ class Probe:
                              f"together: {exc}") from None
         return np.column_stack([ours[found[:, 0]], theirs[found[:, 1]]])
 
+    def pair_to(self, adc, i: int) -> np.ndarray:
+        """Samples since the start of a recording, with the seconds of the ADC. See sync_to()."""
+        pairs, last = self.pair_with(adc, i), len(self.pulses) - 1
+        log_pairs(pairs, self, adc, i)
+        at, there = whole(pairs, (self.lengths[i], adc.lengths[i]), self.fs).T
+        # Where the ADC did not record, there is no time between two recordings
+        there = np.clip(there, 0 if i > 0 else -np.inf, adc.lengths[i] - 1 if i < last else np.inf)
+        return np.column_stack([at, adc.time_of(there, i)])
+
     @timed
     def sync_to(self, adc) -> np.ndarray:
         """The seconds of this probe with those of the ADC, both with all recordings joined. Between two rows, time is a straight
@@ -265,14 +276,10 @@ class Probe:
                              f"{len(adc.pulses)}. Use only sessions that have both" + (f", so not {', '.join(alone)}" if alone else ''))
         with logger.contextualize(stage="sync", probe=probe_label(self.name)):
             logger.info(f"{probe_label(self.name)} → {probe_label(adc.name)} ({len(self.pulses)} recordings)")
-            rows, last = [], len(self.pulses) - 1
-            for i, length in enumerate(self.lengths):
-                pairs = self.pair_with(adc, i)
-                log_pairs(pairs, self, adc, i)
-                at, there = whole(pairs, (length, adc.lengths[i]), self.fs).T
-                # Where the ADC did not record, there is no time between two recordings
-                there = np.clip(there, 0 if i > 0 else -np.inf, adc.lengths[i] - 1 if i < last else np.inf)
-                rows.append(np.column_stack([(at + self.periods()[0][i, 0]) / self.fs, adc.time_of(there, i)]))
+            rows = []
+            for i in range(len(self.pulses)):
+                at, seconds = self.pair_to(adc, i).T
+                rows.append(np.column_stack([(at + self.periods()[0][i, 0]) / self.fs, seconds]))
         return np.concatenate(rows)
 
     @timed

@@ -41,7 +41,7 @@ Use `uv tool` to install the pipeline as a globally available command:
 uv tool install "pipeline@git+https://github.com/8Nero/pipeline.git"
 ```
 
-With [viz](https://github.com/8Nero/viz), the page also shows the EEG and the spikes over time:
+With [viz](https://github.com/8Nero/viz), the page also shows the recordings, and later the EEG and the spikes, over time:
 
 ```bash
 uv tool install "pipeline[viz]@git+https://github.com/8Nero/pipeline.git"
@@ -82,15 +82,27 @@ To look closer:
   <img alt="The same page while it plays: most dots are faint, and those of the units that fire at this moment are large and strong (made-up data)" src="docs/play_light.png">
 </picture>
 
-**viz** opens beside the probes, if it is installed (see above), with the EEG, the good units and the ADC over time:
+**viz** opens beside the probes, if it is installed (see above). Before the sort it shows the recordings themselves, to see whether the channels and the sync are fine:
+
+- The probes as recorded, without the level that each channel rests at. They are read from the disk as you look at them, so a long session opens as fast as a short one. Zoom in to 20 s or less to see them.
+- All channels of the ADC.
+- The sync line of each probe and of the ADC. The same pulses stand below each other. A line is red if there are no pulses at all.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/raw_dark.png">
+  <img alt="A session that is not sorted yet: the probes, and beside them viz with the recording of each probe, the channels of the ADC and the sync lines below each other (made-up data)" src="docs/raw_light.png">
+</picture>
+
+It closes when you click on **Sort**, because the sort needs the graphics card and the files, and comes back to the same moment when the sort is done. Then it shows the EEG and the good units in place of the recordings:
 
 - Click on a dot, and its spikes stand out in viz. Click on a unit in viz, and its dot is marked and its mean spike shows up.
 - While viz plays, the dots light up with it. Click on a recording to go to its start.
+- The times are the same before and after the sort: those of the ADC, with one recording after the other.
 - Click on the clock and then on **See it in viz** to go to the sync pulse that is farthest off.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/viz_dark.png">
-  <img alt="The probes, and beside them viz with the EEG and the units of each probe and the ADC over time (made-up data)" src="docs/viz_light.png">
+  <img alt="The probes, and beside them viz with the EEG and the units of each probe, the ADC and the sync lines over time (made-up data)" src="docs/viz_light.png">
 </picture>
 
 The first time, the page asks for three folders, one after the other: where your recordings are, where the results go, and where to copy them. It says how many recordings are in a folder, and how much space is free. Click on the folder at the bottom left to change them. After that there is only one thing to do:
