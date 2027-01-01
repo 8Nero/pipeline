@@ -235,20 +235,13 @@ def test_the_log_of_a_failed_sort(config, finished, sessions, monkeypatch):
 
 def test_the_rest_of_a_run_as_it_really_goes(monkeypatch):
     """Jobs that only wait, side by side in run_script.run."""
-    dice, names, took, scale = random.Random(1), ['OneBox-ADC', 'ProbeA', 'ProbeB', 'ProbeC'], {}, .04
-
-    def wait(seconds):
-        """In many short sleeps, because a Mac can wake up late from a long one."""
-        end = time.perf_counter() + seconds
-        while time.perf_counter() < end:
-            time.sleep(.001)
-
+    dice, names, took, scale = random.Random(15), ['OneBox-ADC', 'ProbeA', 'ProbeB', 'ProbeC'], {}, .04
     for step in STEPS:
-        monkeypatch.setattr(run_script.operations, step, lambda name, config, step=step: wait(took[step, name] * scale))
+        monkeypatch.setattr(run_script.operations, step, lambda name, config, step=step: time.sleep(took[step, name] * scale))
     for _ in range(8):
         steps = [step for step in STEPS if dice.random() < .8] or ['copy']
         jobs = plan(names, steps)
-        took.update({job: dice.choice([1, 2, 3, 5]) for job in jobs})
+        took.update({job: dice.uniform(1, 5) for job in jobs})      # not whole seconds: if two end together, chance says what comes next
         for attempt in range(5):        # a busy computer takes longer
             t0 = time.perf_counter()
             assert run(jobs, {}, side_by_side=True) == {}
