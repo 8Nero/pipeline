@@ -280,7 +280,8 @@ def test_the_adc_stops_first(tmp_path, monkeypatch):
     monkeypatch.setattr(look, 'SILENT', 2)
     monkeypatch.setattr(look, 'QUIET', 2)
     run = look.look(config, [])
-    assert look.sync(run)['notes'] == ['The ADC stops 8 s before ProbeA in one. All spikes after that get the same time.'] and not run.problems
+    assert look.early_ends(run, 'ProbeA') == ['The ADC stops 8 s before ProbeA in one. All spikes after that get the same time.']
+    assert not any(job.wrong for job in run.jobs.values())
 
 def test_a_probe_and_the_adc_from_other_sessions():
     """Both have two recordings, but not the same two."""

@@ -302,8 +302,9 @@ def free_name(name: str, folder: Path, *results: Path | None) -> str:
         name = f'{first}_run{number}'       # and not -2, because a date can end like that
     return name
 
-def make(folder: Path, sessions: list[str], like: Path | None = None, name: str = '', **values) -> Path:
-    """Write the config of a new session, with the settings of another one. Without a name it gets one from its recordings."""
+def compose(folder: Path, sessions: list[str], like: Path | None = None, name: str = '', **values) -> tuple[str, str]:
+    """The name and the text of a config for a new session, with the settings of another one. Without a name it gets one from its
+    recordings."""
     text = read(like) if like else NEW
     old = written(text) | values
     results = [Path(old[place]) for place in ('local_output', 'remote_output') if old.get(place)]
@@ -317,4 +318,4 @@ def make(folder: Path, sessions: list[str], like: Path | None = None, name: str 
     text = change(text, **values)
     if why := wrong_paths(written(text)):
         raise ValueError(why)
-    return write_new(folder / f'{name}.yaml', text)
+    return name, text

@@ -1,395 +1,192 @@
-/* The look of the page: laid out like datashuttle, with tabs, one tree, an inspector and a log, in the colours of viz. Flat surfaces,
-   thin lines in place of boxes, and grays without a tint, so that the data is the most colourful thing. Every colour says one thing:
-     yellow   when: the time you are looking at
-     ink      what you have picked: a gray row, bright words or an outline
-     probe    which probe: A blue, B amber, C green, D purple
-     red      trouble, and never anything else
-   It stands outside of any layer, so it wins over everything that NiceGUI brings along. */
+/* The look of the page, in the colours of viz (src/viz/style/theme.py). viz shows when, this page shows where: no time goes across it.
+   Gray without a tint, so that the units are the most colourful thing. Every colour says one thing:
+     yellow   now: how far the sort is at this moment
+     probe    which probe: A blue, B amber, C green, D purple, and a shade for each shank
+     red      it went wrong
+   Two weights and three sizes of Archivo. No boxes, no shadows, and no line that is not needed. */
+
 @font-face{font-family:Archivo;src:url(archivo.woff2) format("woff2");font-weight:100 900;font-display:block}
 
-/* ---------- colours, each for light and dark. The names in brackets are those in viz/style/theme.py ---------- */
 :root{
   color-scheme:light dark;
-  --card:light-dark(#ffffff,#0d0d0d);          /* the plots, fields and the log (surface) */
-  --side:light-dark(#f4f4f4,#1a1a1a);          /* the tree and the inspector (raised) */
-  --key:light-dark(#e2e2e2,#333333);           /* what is picked, and quiet buttons (hover) */
-  --over:light-dark(#ebebeb,#262626);          /* what you point at */
-  --line:light-dark(#dcdcdc,#262626);          /* between the parts of the page (divider) */
-  --rail:light-dark(#c4c4c4,#454545);          /* the lines of the tree, and around fields (rail) */
-  --ink:light-dark(#171717,#f0f0f0);           /* (bright) */
-  --text:light-dark(#3d3d3d,#cccccc);          /* (text) */
-  --soft:light-dark(#5e5e5e,#a3a3a3);          /* (hint) */
-  --faint:light-dark(#787878,#7c7c7c);         /* small marks, not words (muted) */
-  --look:#fee35b;                              /* (accent) */
-  --wrong:light-dark(#b3201c,#ff8f86);         /* (error) */
-  --wrong-tile:light-dark(#fbe3e1,#3f1f1c);
-  --A:light-dark(#1f4fd8,#6d95ee);             /* (probes) */
-  --B:light-dark(#a56800,#c98f34);
-  --C:light-dark(#08856a,#49c4aa);
-  --D:light-dark(#a955af,#c678cb);
-  --ADC:light-dark(#5a5a5a,#a0a0a0);           /* (stack) */
-  --mono:ui-monospace,Consolas,"SF Mono",Menlo,monospace;
+  --surface:light-dark(#ffffff,#0d0d0d);
+  --raised:light-dark(#f4f4f4,#1a1a1a);
+  --hover:light-dark(#e2e2e2,#333333);
+  --divider:light-dark(#dcdcdc,#262626);
+  --rail:light-dark(#c4c4c4,#454545);
+  --text:light-dark(#3d3d3d,#cccccc);
+  --bright:light-dark(#171717,#f0f0f0);
+  --hint:light-dark(#5e5e5e,#a3a3a3);
+  --muted:light-dark(#787878,#7c7c7c);
+  --now:#fee35b;
+  --error:light-dark(#b3201c,#ff8f86);
+  font:14px/20px Archivo,system-ui,sans-serif;
+  color:var(--text);
+  background:var(--surface);
 }
+.cA{--c:light-dark(#1f4fd8,#6d95ee)} .cB{--c:light-dark(#a56800,#c98f34)} .cC{--c:light-dark(#08856a,#49c4aa)} .cD{--c:light-dark(#a955af,#c678cb)} .cnone{--c:var(--muted)}
+.cA1{--c:light-dark(#2c2693,#585edd)} .cA2{--c:light-dark(#2c46be,#6789f2)} .cA3{--c:light-dark(#3370c7,#80b3fd)} .cA4{--c:light-dark(#4696d3,#9fdaff)}
+.cB1{--c:light-dark(#622c00,#a15f16)} .cB2{--c:light-dark(#804700,#b9854a)} .cB3{--c:light-dark(#94672e,#d0a97d)} .cB4{--c:light-dark(#ae875d,#ecccac)}
+.cC1{--c:light-dark(#004f42,#008977)} .cC2{--c:light-dark(#006d51,#2ea78b)} .cC3{--c:light-dark(#238461,#7dc2a3)} .cC4{--c:light-dark(#699e74,#b6dfbd)}
+.cD1{--c:light-dark(#6b005c,#ae3d99)} .cD2{--c:light-dark(#882088,#c16bbf)} .cD3{--c:light-dark(#9353a7,#cf9ae0)} .cD4{--c:light-dark(#9e7dc8,#dfc5ff)}
 
-*,::before,::after{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--card);color:var(--text);font:400 13.5px/1.4 Archivo,"Helvetica Neue",Arial,sans-serif;font-variant-numeric:tabular-nums}
-.nicegui-content{display:block;padding:0}
-button,input{font:inherit;color:inherit}
-button{background:none;border:0;padding:0;margin:0;cursor:pointer}
-button:disabled{cursor:default}
-:focus-visible{outline:2px solid var(--ink);outline-offset:-2px}
-h1,h2,p,ol,ul,dl,dd{margin:0;padding:0;letter-spacing:inherit}
-ul,ol{list-style:none}
-small{font-size:12px;color:var(--soft);font-weight:400}
-.wrong{color:var(--wrong)}
-.note{color:var(--soft);font-size:12.5px}
-*{scrollbar-width:thin;scrollbar-color:var(--rail) transparent}
+*{box-sizing:border-box;margin:0;padding:0}
+body{height:100dvh;overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit;background:none;border:0;border-radius:4px}
+button{cursor:pointer;white-space:nowrap}
+button:disabled{cursor:default;opacity:.5}
+:focus-visible{outline:2px solid var(--bright);outline-offset:1px}
+ol{list-style:none}
+small{font-size:12px;line-height:16px;color:var(--hint)}
+h1{font-size:24px;line-height:32px;font-weight:600;color:var(--bright);letter-spacing:-.01em;overflow-wrap:anywhere}
+h2{font-size:14px;line-height:20px;font-weight:600;color:var(--bright)}
+.bad,.bad small,small.bad{color:var(--error)}
 
-/* ---------- the page: the tree, what the tab shows, and the inspector. Each scrolls on its own ---------- */
-.page{display:grid;height:100vh;height:100dvh;grid-template:auto auto minmax(0,1fr)/280px minmax(0,1fr) 336px;grid-template-areas:"top top top" "tabs tabs tabs" "side mid aside"}
-.top{grid-area:top}.tabs{grid-area:tabs}
-.side{grid-area:side;overflow:auto;background:var(--side);border-right:1px solid var(--line);padding:8px 8px 24px}
-.page>:is(.mid,.board,.form,.logs){grid-area:mid}
-aside{grid-area:aside;overflow:auto;background:var(--side);border-left:1px solid var(--line);display:flex;flex-direction:column}
-.page.logs>.mod.logs{grid-column:mid/aside}
-.mid{display:flex;flex-direction:column;overflow:auto}
+main{display:grid;grid-template-columns:264px minmax(0,1fr);height:100%}
+main.two{grid-template-columns:264px minmax(0,1fr) minmax(340px,26vw)}
 
-/* ---------- top: the session, how it stands, and one action ---------- */
-.top{display:flex;align-items:center;gap:20px;min-height:46px;padding:0 10px 0 18px}
-h1{font-size:16px;line-height:1.2;font-weight:700;color:var(--ink);overflow-wrap:anywhere}
-.go{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
-.news{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:0 8px;margin-right:6px;padding:4px 0}
-.news b{font-weight:600;color:var(--ink)}
-button.news{min-height:30px;padding:0 10px;margin:0;border-radius:5px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
-button.news:hover{background:var(--over)}
-.need{min-height:30px;padding:0 8px;display:flex;align-items:center;gap:8px;border-radius:5px;color:var(--wrong);font-weight:600;white-space:nowrap}
-.need:hover{background:var(--wrong-tile)}
-.need::before{content:"!";flex:none;width:15px;height:15px;border-radius:50%;background:var(--wrong);color:var(--card);font-size:12px;line-height:15px;font-weight:700;text-align:center}
-.back{display:flex}
-.back button{width:32px;height:32px;border-radius:5px;display:grid;place-items:center}
-.back button:hover:not(:disabled){background:var(--over)}
-.back button:disabled{opacity:.3}
-.back svg{width:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-.btn{flex:none;min-height:30px;padding:0 12px;border-radius:5px;background:var(--key);color:var(--ink);font-weight:600;white-space:nowrap}
-.btn:hover:not(:disabled){background:color-mix(in srgb,var(--key) 88%,var(--ink))}
-.btn.first-choice{background:var(--ink);color:var(--card)}
-.btn.first-choice:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 84%,var(--card))}
-.btn i{font-style:normal;font-weight:400;opacity:.72;margin-left:4px}
-.btn:disabled{opacity:.4}
-.btn.little{min-height:28px;font-size:13px}
+/* ---------- the list ---------- */
+nav{display:flex;flex-direction:column;min-height:0;background:var(--raised)}
+nav ol{flex:1;overflow-y:auto;padding:16px 8px}
+nav button{display:flex;justify-content:space-between;align-items:baseline;gap:12px;width:100%;padding:6px 12px;text-align:left}
+nav button:hover{background:var(--hover)}
+nav li button[aria-current]{background:var(--hover);color:var(--bright)}
+nav li span{overflow:hidden;text-overflow:ellipsis}
+nav li .new span{font-weight:600;color:var(--bright)}
+nav li small{flex:none}
+nav li b{display:flex;gap:8px;font-weight:600;font-variant-numeric:tabular-nums}
+nav li i{font-style:normal;color:var(--c)}
+nav li .bad{color:inherit}
+nav li .run small::before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--now);box-shadow:0 0 0 1px light-dark(#171717,transparent)}
+nav li .run small{color:var(--bright)}
+nav .raw{flex-direction:column;align-items:stretch;gap:0;padding:12px 20px 16px;border-radius:0}
+nav .raw span{overflow:hidden;text-overflow:ellipsis}
 
-/* ---------- tabs ---------- */
-.tabs{display:flex;gap:4px;padding:0 10px;border-bottom:1px solid var(--line)}
-.tab{height:34px;padding:0 8px;color:var(--soft);font-weight:500;border-bottom:2px solid transparent;margin-bottom:-1px}
-.tab:hover:not(:disabled){color:var(--ink)}
-.tab[aria-current=page]{color:var(--ink);font-weight:600;border-color:var(--ink)}
-.tab:disabled{opacity:.45}
+/* ---------- the session ---------- */
+article{display:flex;flex-direction:column;min-height:0;padding:20px 32px 16px;overflow-y:auto}
+article>header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 24px;align-items:start}
+.go{display:flex;align-items:center;justify-content:flex-end;gap:12px;min-height:36px}
+.go p{text-align:right;color:var(--bright)}
+.go p small{display:block}
+.go p:empty{display:none}
+button.main{padding:7px 18px;font-weight:600;color:var(--surface);background:var(--bright)}
+button.main.calm{color:var(--bright);background:var(--hover)}
+button.main:hover:not(:disabled){background:var(--text)}
+button.main.calm:hover:not(:disabled){background:var(--rail)}
+.asks>button:not(.main){padding:7px 6px;color:var(--hint)}
 
-/* ---------- the tree. Every branch has a line from its triangle down to its last child ---------- */
-.tree{--step:18px;--row:25px;line-height:1.2}
-.tree ul{padding-left:var(--step)}
-.tree li{position:relative}
-.tree li li::before{content:"";position:absolute;left:-9px;top:0;height:100%;border-left:1px solid var(--rail)}
-.tree li li:last-child::before{height:calc(var(--row)/2)}
-.tree li li::after{content:"";position:absolute;left:-9px;top:calc(var(--row)/2);width:7px;border-top:1px solid var(--rail)}
-.tree .leaf::after{width:12px}
-.tree .leaf .row{padding-left:4px}
-.row{display:flex;align-items:center;height:var(--row);border-radius:4px}
-.row button{height:100%}
-.row:hover{background:var(--over)}
-li.lit>.row{background:var(--key)}
-li.lit>.row span:first-of-type{color:var(--ink);font-weight:600}
-.twist{flex:none;width:18px;display:grid;place-items:center;color:var(--faint)}
-button.twist:hover{color:var(--ink)}
-.twist svg{width:9px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-.row :is(.folder,.ses,.of,.nm,.cell,.all,.take){flex:1;display:flex;align-items:center;gap:7px;padding-right:8px;text-align:left;white-space:nowrap;overflow:hidden}
-.row :is(.folder,.ses,.of,.nm,.all,.take)>:is(span,b){overflow:hidden;text-overflow:ellipsis}
-.row small{flex:none;margin-left:auto}
-.row :is(.folder,.of)>svg{flex:none;width:15px;height:15px;fill:none;stroke:var(--soft);stroke-width:1.3;stroke-linejoin:round;stroke-linecap:round}
-.folder b{font-weight:600}
-.ses span{color:var(--text)}
-.open>.row .ses span{font-weight:700;color:var(--ink)}
-.ses small{color:var(--ink)}.ses .wrong{color:var(--wrong);font-weight:600}
-.ses .mini{margin-left:auto}.ses small+.mini{margin-left:0}
-.nm .mini{margin-left:auto}
-.nm span{font-weight:600}
-.add .of{color:var(--soft)}
-.quiet{padding:0 4px;margin:0!important}
-.mini{flex:none;display:block}
-.mini path{fill:color-mix(in srgb,var(--p) 70%,var(--side))}
-.mini .old{opacity:.4}.mini .bad{fill:var(--wrong)}
-.mini .run{fill:var(--p);animation:beat 1.6s ease-in-out infinite}.mini .todo{fill:var(--key)}
-@keyframes beat{50%{opacity:.35}}
-/* the box of a probe has its colour */
-.sw{flex:none;width:15px;height:15px!important;margin-right:7px;border-radius:4px;border:1.5px solid var(--soft);display:grid;place-items:center}
-i.sw{background:var(--p);border-color:var(--p);opacity:.55}
-.sw svg{width:11px;fill:none;stroke:var(--side);stroke-width:2.8;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}
-.sw[aria-checked=true]{background:var(--p);border-color:var(--p)}
-.sw[aria-checked=true] svg{visibility:visible}
-.sw:hover:not(:disabled){box-shadow:0 0 0 2px color-mix(in srgb,var(--p) 40%,transparent)}
-.sw:disabled{opacity:.55}
-.sw:focus-visible{outline-offset:2px}
-.probe:has(>.row .sw[aria-checked=false]) .nm span{color:var(--soft)}
-/* a step: its mark is what a file has as its picture elsewhere */
-.cell svg{flex:none;width:15px;height:15px;fill:none;stroke:var(--soft);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.says{margin-left:auto;font-weight:600;color:var(--ink)}
-.says.word{font-weight:400;font-size:12px;color:var(--soft)}
-.cell .dot{fill:var(--faint);stroke:none}
-.cell:is(.todo,.wait,.none) span{color:var(--soft)}
-.cell.none .dot{fill:none;stroke:var(--faint);stroke-width:1.2}
-.cell.done svg{stroke:var(--p)}
-.cell.run svg{stroke:var(--p)}
-.cell .rest{fill:var(--p);opacity:.2;stroke:none}
-.cell .part{stroke-width:4.25;stroke-linecap:butt;stroke-dasharray:var(--part) 100;transform:rotate(-90deg);transform-origin:8px 8px}
-.cell.bad .says{color:var(--wrong)}
-.cell .full{fill:var(--wrong);stroke:none}
-.cell .hole{stroke:var(--side);stroke-width:2}
-/* pointing at a step shows the steps that it needs */
-.probe:has([data-step=sort]:hover) .row:has([data-step=join]),
-.probe:has([data-step=align]:hover) .row:has([data-step=sync],[data-step=sort]),
-.probe:has([data-step=copy]:hover) .leaf .row{background:var(--over)}
-.probe:has([data-step]:hover) .lit>.row{background:var(--key)}
+.recordings{display:flex;flex-wrap:wrap;gap:4px 24px;position:relative}
+.recordings li{display:flex;align-items:baseline;gap:6px;position:relative;border-radius:4px;color:var(--text)}
+.recordings .x{position:absolute;left:100%;top:0}
+.recordings li.bad{color:var(--error)}
+.recordings li[draggable]{cursor:grab}
+.recordings .add>button{color:var(--hint)}
+.recordings .add>button:hover,.more button:hover,.probe footer button:hover,.probe header button:hover,.adc button:hover,.asks>button:not(.main):hover{color:var(--bright)}
+.x{position:relative;flex:none;width:20px;height:20px;opacity:0}
+aside .x{opacity:1}
+.recordings li:hover .x,.recordings li:focus-within .x,.x:focus-visible{opacity:1}
+.x::before,.x::after{content:"";position:absolute;left:5px;right:5px;top:9.25px;height:1.5px;background:var(--hint);rotate:45deg}
+.x::after{rotate:-45deg}
+.x:hover::before,.x:hover::after{background:var(--bright)}
+.menu{position:absolute;z-index:1;top:24px;left:0;display:grid;max-height:50vh;overflow:auto;padding:6px;border-radius:6px;background:var(--raised);outline:1px solid var(--rail)}
+.menu button{padding:5px 10px;text-align:left}
+.menu button:hover:not(:disabled){background:var(--hover)}
+.more{display:flex;gap:16px;justify-content:flex-end}
+.more button,.probe footer button,.probe header button,.adc button{color:var(--hint)}
+.more [aria-expanded=true],.probe footer [aria-expanded=true]{color:var(--bright)}
 
-/* a new session: where to look, and what can be picked */
-.where{padding:4px 6px 12px}
-.side>:is(.note,.wrong){padding:4px 6px}
-.box{flex:none;width:15px;height:15px;border-radius:4px;border:1.5px solid var(--soft);display:grid;place-items:center}
-.box svg{width:11px;fill:none;stroke:var(--side);stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;visibility:hidden}
-:is([aria-checked=true],[aria-checked=mixed])>.box{background:var(--ink);border-color:var(--ink)}
-:is([aria-checked=true],[aria-checked=mixed])>.box svg{visibility:visible}
-.row .all span{font-weight:600}
-.take[aria-checked=true] span{color:var(--ink);font-weight:600}
-.take:disabled{opacity:.5}
+/* ---------- the probes: the one thing to look at ---------- */
+/* the rows go through all probes, so the same thing is at the same height */
+.probes{flex:1;display:grid;grid-template:auto auto minmax(180px,1fr) repeat(3,auto)/repeat(var(--many),minmax(0,620px));column-gap:40px;min-height:0;margin-top:20px}
+.probe{display:grid;grid-row:1/-1;grid-template-rows:subgrid;min-width:0}
+.probe header{display:flex;align-items:baseline;gap:12px}
+.probe h2{color:var(--c)}
+.probe header button{opacity:0;font-size:12px}
+.probe:hover header button,.probe header button:focus-visible,.probe.off header button{opacity:1}
+.probe.off h2,.probe.off .figure{opacity:.35}
+.found{display:flex;align-items:flex-end;gap:10px;height:44px}
+.found strong{font-size:40px;line-height:40px;font-weight:600;color:var(--bright);letter-spacing:-.025em;font-variant-numeric:tabular-nums}
+.found span{white-space:nowrap;align-self:flex-end;padding-bottom:3px;color:var(--text)}
+.found span small{display:block}
+.found:has(span small) span{padding-bottom:0}
+.found.bad strong{color:var(--error)}
+.figure{margin:12px 0 16px -4px;position:relative;overflow:hidden}
+.figure svg{position:absolute;inset:0;display:block}
+.probe dl{display:grid;gap:2px;align-content:start}
+.probe dl div{display:grid;grid-template-columns:84px minmax(0,1fr)}
+.probe dt{color:var(--hint)}
+.probe dd{font-weight:600;color:var(--bright);font-variant-numeric:tabular-nums}
+.probe dd small{display:block;font-weight:400}
+.probe .todo dd,.probe .wait dd{font-weight:400;color:var(--hint)}
+.probe .bad dd,.probe .bad dd small{color:var(--error)}
+.why{font-size:12px;line-height:16px;color:var(--hint);margin-top:4px;max-width:60ch}
+.why.bad{color:var(--error)}
+.probe footer{display:flex;gap:16px;min-height:20px;margin-top:6px}
+.adc{margin-top:12px;color:var(--text)}
+.adc b{font-weight:600;color:var(--hint);display:inline-block;width:84px}
+.adc small{margin-left:8px}
+.adc button{margin-left:8px}
 
-/* ---------- the plots: edge to edge, with the names in the corner ---------- */
-.board{position:relative;flex:1 0 auto;min-height:220px;display:grid}
-.page>.board{overflow:auto}
-.time{display:flex;gap:1px;background:var(--line)}
-.rec,.chips{display:grid;grid-template-rows:var(--rows);row-gap:1px}
-.rec{position:relative;min-width:min(78px,100%/var(--m) - 1px);container-type:inline-size}
-.rh{width:100%;padding:0 6px 0 10px;background:var(--card);text-align:left;font-weight:500;line-height:1.25;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;align-content:center}
-.rh small{display:block}
-button.rh:hover{background:var(--side)}
-.lit.rh{font-weight:700;color:var(--ink)}
-/* a short recording among long ones: the time has to fit */
-@container (max-width:53px){.rh{padding:0 0 0 4px;font-size:12px;text-overflow:clip}.rh small{overflow:hidden;text-overflow:ellipsis}}
-@container (max-width:37px){.rh{padding-left:2px;font-size:10.5px;letter-spacing:-.02em}}
-.st{width:100%;background:var(--card);position:relative;overflow:hidden;cursor:crosshair}
-.rec:has(.st:focus-visible){z-index:1}
-.st svg{position:absolute;inset:0;width:100%;height:100%}
-.st path{fill:none;stroke:var(--p);stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
-.st .zero{stroke:var(--line);stroke-width:1}
-.st .rule{stroke:var(--faint);stroke-width:1}
-.st .dots{stroke-width:2.6;stroke-linecap:round}
-.cloud{position:absolute;inset:4px 0;background:var(--p)}
-.st.off>*{opacity:.22}
-.st small{position:absolute;top:2px;transform:translateX(-50%);font-size:11px;line-height:1;white-space:nowrap}
-/* two hours on a short piece of the axis: only the first gets its number */
-@container (max-width:46px){.st small~small{display:none}}
-.st.none{background:var(--wrong-tile)}
-.chips{position:absolute;inset:0;pointer-events:none}
-.chips::before{content:""}
-.chip{justify-self:start;align-self:start;display:flex;align-items:baseline;gap:7px;margin:6px;padding:2px 7px;border-radius:4px;background:color-mix(in srgb,var(--card) 82%,transparent)}
-.chip b{font-weight:700;color:var(--p)}
-.chip.adc{margin:3px 6px;align-self:center}
+.shank{fill:var(--raised);stroke:var(--rail);stroke-width:1}
+.contacts{fill:var(--muted);opacity:.45}
+.filled .shank{fill:color-mix(in srgb,var(--c) 22%,var(--surface));stroke:var(--c)}
+.filled .contacts{fill:var(--c);opacity:1}
+.now{stroke:var(--now);stroke-width:3;stroke-linecap:round;paint-order:stroke;filter:drop-shadow(0 0 .5px light-dark(#171717,transparent))}
+.units circle{fill:var(--c);opacity:.3}
+.units .good{opacity:1}
+.ring{fill:none;stroke:var(--bright);stroke-width:1.5}
+.tick line{stroke:var(--rail)}
+.tick text,text.unit{font-size:11px;fill:var(--hint);font-variant-numeric:tabular-nums}
 
-/* the time you are looking at: a thin line with a yellow head. The panel below says which time it is */
-.now{position:absolute;top:40px;bottom:0;width:1.5px;margin-left:-.75px;background:var(--ink);pointer-events:none;z-index:2}
-.now::before{content:"";position:absolute;left:50%;top:-4px;width:9px;height:9px;margin-left:-4.5px;border-radius:50%;background:var(--look);box-shadow:0 0 0 1.5px var(--ink)}
-.cross{position:fixed;width:1px;background:var(--ink);pointer-events:none;z-index:4}
-.cross b{position:absolute;left:5px;background:var(--ink);color:var(--card);font:600 12px/1.5 Archivo,sans-serif;padding:1px 7px;border-radius:4px;white-space:nowrap}
-.cross.left b{left:auto;right:5px}
+/* ---------- a log or settings, beside the probes ---------- */
+aside{display:flex;flex-direction:column;min-height:0;padding:20px 24px;background:var(--raised);overflow-y:auto}
+aside>header{display:flex;justify-content:space-between;align-items:center;min-height:32px;margin-bottom:16px}
+form{display:grid;gap:18px}
+label,.choice{display:grid;gap:4px;color:var(--hint)}
+input{width:100%;padding:7px 10px;color:var(--bright);background:var(--surface);outline:1px solid var(--rail);outline-offset:-1px}
+input:focus{outline:2px solid var(--bright)}
+input:disabled{color:var(--hint);outline-color:var(--divider)}
+::placeholder{color:var(--muted)}
+.folder{display:flex;gap:4px}
+.folder button,.remove{padding:7px 10px;color:var(--text)}
+.folder button:hover,.remove:hover,.choice button:hover,.pick button:hover{background:var(--hover)}
+.choice>span:last-child{display:flex;flex-wrap:wrap;gap:4px}
+.choice button,.pick button{padding:6px 12px;color:var(--text)}
+.pick{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 12px -12px}
+.choice [aria-pressed=true],.pick [aria-pressed=true]{color:var(--bright);background:var(--hover);font-weight:600}
+form[inert]{opacity:.6}
+.remove{justify-self:start;margin:8px 0 -14px -10px;color:var(--error)}
+.note{color:var(--hint);margin-bottom:12px}
+.lines{flex:1;min-height:0;overflow-y:auto;font-size:12px;line-height:18px;overflow-wrap:anywhere;margin-right:-16px;padding-right:16px}
+.lines h3{font-size:12px;font-weight:600;color:var(--bright);margin:14px 0 4px}
+.lines h3:first-child{margin-top:0}
+.lines p{display:grid;grid-template-columns:52px minmax(0,1fr)}
+.lines p:has(b){grid-template-columns:60px 92px minmax(0,1fr)}
+.lines time{color:var(--muted);font-variant-numeric:tabular-nums}
+.lines b{font-weight:400;color:var(--hint)}
 
-.start{place-self:center;width:min(560px,100%);padding:24px}
-/* a new session: nothing on the plots can be clicked yet */
-.ahead .st{cursor:default}
-.ahead .has{background:color-mix(in srgb,var(--p) 14%,var(--card))}.ahead .adc.has{background:var(--card)}
-.waits{flex:1}
-.waits .st svg{left:-6%;width:112%;opacity:.35}      /* only an example */
-.waits .one svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(-4.6%) scaleX(1.03)}
-.waits .two svg{animation:into-line 1.5s .5s cubic-bezier(.6,0,.2,1) both;--off:translateX(3.8%) scaleX(.97)}
-@keyframes into-line{from{transform:var(--off)}}
+.empty{margin:auto;width:min(440px,100%);display:grid;gap:20px}
+.toast{position:fixed;left:50%;bottom:24px;translate:-50%;max-width:min(640px,90vw);padding:10px 18px;border-radius:6px;background:var(--raised);outline:1px solid var(--rail);color:var(--bright)}
+.toast.bad{color:var(--error)}
 
-/* ---------- the panels ---------- */
-.mod{position:relative;padding:4px 14px 12px;display:flex;flex-direction:column;gap:8px}
-:is(aside,.mid) .mod{flex:none}
-aside .mod+.mod,.mid .mod{border-top:1px solid var(--line)}
-.mod header{display:flex;align-items:center;gap:4px 10px;min-height:36px;flex-wrap:wrap}
-.mod header:has(.x){padding-right:26px}
-.mod h2{font-size:14.5px;line-height:1.2;font-weight:700;color:var(--ink);margin-right:auto;overflow-wrap:anywhere}
-.mod p{overflow-wrap:anywhere}
-.x{width:28px;height:28px;border-radius:5px;display:grid;place-items:center}
-.mod header .x{position:absolute;right:6px;top:8px}
-.x:hover{background:var(--key)}
-.x svg,.arr svg{width:10px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-.mod footer{display:flex;gap:4px 14px;flex-wrap:wrap}
-.face{display:grid;gap:12px;align-content:start}
-.step h2::before,.logs h2[style]::before{content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px;background:var(--p)}
-.facts div{display:grid;grid-template-columns:6.4em minmax(0,1fr);gap:10px;min-height:24px;align-items:center}
-.facts dt{color:var(--soft)}
-.facts dd{color:var(--ink);overflow-wrap:anywhere}
-.path{display:grid}
-input[type=text]{width:100%;min-height:30px;border:1px solid var(--rail);border-radius:5px;background:var(--card);padding:0 9px;color:var(--ink)}
-input:hover:not(:disabled){border-color:var(--ink)}
-input:disabled{opacity:.6}
-::placeholder{color:var(--soft);opacity:1}
-.f{display:grid;gap:5px}
-.f>span{color:var(--soft);font-size:12.5px}
-.pickable{display:flex;gap:6px}.pickable .btn{min-height:30px}
-.unit{display:flex;align-items:center;gap:8px}
-.seg{display:flex;background:var(--card);border-radius:6px;padding:2px;gap:2px}
-.mod header .seg{flex:0 1 auto;max-width:100%;flex-wrap:wrap}
-.seg button{flex:1 0 auto;min-height:24px;padding:0 9px;border-radius:4px;font-size:13px;white-space:nowrap}
-.seg button[aria-pressed=true]{background:var(--key);color:var(--ink);font-weight:600}
-.seg button:disabled{opacity:.55}
-.seg button:hover:not([aria-pressed=true]):not(:disabled){background:var(--over)}
-.arr{display:flex;align-items:center;gap:2px;font-weight:600}
-.arr button{width:26px;height:26px;border-radius:5px;display:grid;place-items:center}
-.arr button:hover:not(:disabled){background:var(--over)}
-.arr button:disabled{opacity:.3}
-.link{min-height:26px;padding:0 8px;margin:0 -8px;border-radius:5px;text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px;font-size:12.5px}
-.link:hover{background:var(--over)}
-.place{min-height:24px;padding:0 6px;margin:0 -6px;border-radius:5px;text-align:left;font:12px/1.4 var(--mono);color:var(--text);overflow-wrap:anywhere}
-.place:hover{background:var(--key);color:var(--ink)}
-.acts{display:flex;gap:8px;flex-wrap:wrap}
-
-/* a moment of a recording: the pulses */
-.mod.moment,.mid .mod.probe{background:var(--card)}
-.moment h2{margin-right:6px}
-.moment header{gap:0 10px}
-.moment .what{display:flex;align-items:center;min-height:36px;gap:0 20px;flex-wrap:wrap;margin-right:auto}
-.when span{background:var(--look);color:#171717;border-radius:4px;padding:1px 7px;font-weight:700;font-size:13px}
-.moment .seg{background:var(--side)}
-.lanes{position:relative;display:grid}
-.lane{display:grid;grid-template-columns:80px minmax(0,1fr) 78px;gap:10px;align-items:center;font-weight:500;height:32px}
-.lane>:first-child{overflow:hidden;text-overflow:ellipsis;color:var(--p);font-weight:600}
-.wave{position:relative;align-self:stretch;margin-block:5px}
-.wave svg{position:absolute;inset:0;width:100%;height:100%}
-.wave path{fill:none;stroke:var(--p);stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
-.lanes .mid{position:absolute;display:block;overflow:visible;top:0;bottom:0;width:1.5px;left:calc(90px + (100% - 178px)*.5 - .75px);background:var(--ink)}
-
-/* a probe: the contacts, and how much was found on each. See probe.js. A taller window gives a taller probe */
-aside .mod.probe{flex:1 1 auto}
-.mod.probe header{flex-wrap:nowrap;gap:12px}
-.mod.probe h2{margin:0;color:var(--p);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mod.probe header small{flex:none;white-space:nowrap}
-.mod.probe header:has(.tell:not(:empty)) .rest{display:none}
-.tell b{color:var(--ink);font-weight:700;margin-right:8px}
-.tell b+span:not(:last-child){color:var(--ink);margin-right:8px}
-probe-map{display:block;flex:1 0 340px;position:relative}
-.mid .probe probe-map{flex:none;height:var(--flat)}
-.mod header .turn{right:34px}.mod header:has(.turn){padding-right:54px}
-aside .probe header:has(.tell:not(:empty)){padding-right:26px}aside .probe header:has(.tell:not(:empty)) .turn{opacity:0}      /* for the whole name */
-.x.turn svg{width:16px;stroke-width:1.5}
-probe-map svg{position:absolute;inset:0;display:block;font-size:12px}
-probe-map text{fill:var(--soft)}
-probe-map .shank{fill:var(--card);stroke:var(--rail)}
-.mid probe-map .shank{fill:var(--side)}
-probe-map .mark{stroke:var(--rail)}
-probe-map .on{fill:var(--ink)}
-probe-map .ring{fill:none;stroke:var(--ink);stroke-width:1.5}
-.probe .good{--s:95%}.probe .others{--s:52%}.probe .none{--s:16%}
-probe-map rect:not(.ring){fill:color-mix(in srgb,var(--p) var(--s),var(--side))}
-.strengths{display:flex;gap:16px;white-space:nowrap;font-size:12.5px;line-height:16px;color:var(--soft);padding:2px 0 4px}
-.strengths span{display:flex;align-items:center;gap:6px}
-.strengths span::before{content:"";width:10px;height:10px;border-radius:2px;background:color-mix(in srgb,var(--p) var(--s),var(--side))}
-.ins{display:grid;gap:6px}
-.in{display:grid;grid-template-columns:2em minmax(0,1fr);gap:8px;align-items:center}
-.in .wave{height:26px;margin:0;background:var(--card);overflow:hidden}
-.in .wave svg{inset:4px 0;height:calc(100% - 8px)}
-.in .wave path{stroke-width:1.2}
-
-/* a step */
-.much{font-size:20px;line-height:1.2;font-weight:700;color:var(--ink)}
-.much small{font-size:13px;margin-left:6px}
-.bar{height:6px;margin-top:-4px;background:var(--key);overflow:hidden}
-.bar i{display:block;height:100%;background:var(--p)}
-.phases li{display:flex;align-items:center;gap:10px;min-height:24px;color:var(--soft)}
-.phases li::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;border:1.5px solid var(--faint)}
-.phases b{margin-left:auto}
-.phases .past{color:var(--text)}.phases .past::before{background:var(--p);border-color:var(--p)}
-.phases .here{color:var(--ink);font-weight:600}.phases .here::before{border-color:var(--p)}
-.hist{display:flex;align-items:flex-end;gap:2px;height:88px;border-bottom:1px solid var(--rail)}
-.hist i{flex:1;height:100%;display:flex;align-items:flex-end}
-.hist i::before{content:"";width:100%;height:calc(var(--v)*100%);background:var(--p)}
-.hist i:hover::before{background:var(--ink)}
-.axis{position:relative;height:19px;margin-top:3px}
-.axis small{position:absolute;transform:translateX(-50%);white-space:nowrap}
-.files,.tally{display:grid;align-items:center;gap:0 14px}
-.files{grid-template-columns:minmax(0,1fr) auto auto}
-.files>*{min-height:28px;display:flex;align-items:center}
-.files .place:hover{background:none;text-decoration:underline}.files b{justify-content:flex-end;color:var(--ink)}
-.tally{grid-template-columns:minmax(0,1fr) auto}
-.tally b,.tally span{min-height:26px;display:flex;align-items:center;gap:9px;white-space:nowrap}
-.tally b::before{content:"";width:9px;height:9px;border-radius:3px;background:var(--p)}
-.disk{display:flex;gap:2px;height:14px;overflow:hidden;background:var(--key)}
-.disk i{background:var(--p)}
-.much-less{margin-top:6px}
-.plot svg{display:block;width:100%;height:72px;background:var(--card)}
-.plot path{fill:none;stroke:var(--p,var(--ink));stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-linejoin:round}
-.plot .faint{stroke:var(--rail);stroke-width:1}
-
-/* ---------- the log: below the plots, or in its own tab. The last lines are in view ---------- */
-.mod.dock{padding:0;gap:0;height:clamp(150px,27vh,300px);margin-top:auto}
-.mod.dock.folded{height:auto}
-.dock header{min-height:32px;padding:0 14px;background:var(--side)}
-.dock h2{margin:0;font-size:13.5px}
-.dock header .x{top:2px}
-.dock header small{color:var(--p,var(--soft));font-weight:600}
-.page>.mod.logs{padding:4px 0 0;gap:4px}
-.page>.logs header{padding:0 14px}
-.page>.logs .seg{background:var(--side)}
-.log{flex:1;display:flex;flex-direction:column-reverse;overflow:auto;padding:8px 14px;font:12px/1.65 var(--mono)}
-.log>div{margin-bottom:auto}
-.log div div{display:grid;grid-template-columns:5em minmax(0,1fr)}
-.log.all div div{grid-template-columns:7em 6em 5em minmax(0,1fr)}
-.log div .none,.log.all div .none{display:block;color:var(--soft)}
-.log span{overflow-wrap:anywhere;white-space:pre-wrap}
-.log time,.log i{color:var(--soft);font-style:normal}
-.log b{color:var(--p);font-weight:400}
-.log :is(b,i){overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:6px}
-.log .wrong span{color:var(--wrong)}
-.log div div:hover{background:var(--side)}
-
-/* ---------- the settings ---------- */
-.page>.form:not(:has(+aside)){grid-column:mid/aside}
-.form{overflow:auto;padding:6px 26px 40px}
-.form>.note{padding:14px 0 0}
-.part{display:grid;gap:12px;max-width:640px;padding:16px 0 20px}
-.part+.part{border-top:1px solid var(--line)}
-.part h2{line-height:1.3;margin-bottom:2px;font-size:14.5px;font-weight:700;color:var(--ink)}
-.part h2 small{margin-left:9px}
-.part .f{grid-template-columns:7.5em minmax(0,1fr);align-items:center;gap:10px}
-.part .f>span{font-size:inherit}
-.part>:is(.note,.acts){margin-left:calc(7.5em + 10px)}
-.part .f p{color:var(--ink)}
-.form .seg{background:var(--side);justify-self:start}
-.form .unit .seg{flex:none}
-.form .seg button{min-width:64px}
-
-.toast{position:fixed;z-index:50;background:var(--ink);color:var(--card);border-radius:5px;left:50%;bottom:24px;transform:translateX(-50%);padding:9px 14px;max-width:calc(100vw - 32px);overflow-wrap:anywhere}
-
-/* ---------- narrower windows ---------- */
-@media(max-width:1300px){.page{grid-template-columns:252px minmax(0,1fr) 300px}}
-/* the inspector goes below the plots, beside the tree */
-@media(max-width:1040px){
-  .page{grid-template:auto auto minmax(0,1fr) minmax(0,auto)/252px minmax(0,1fr);grid-template-areas:"top top" "tabs tabs" "side mid" "side aside"}
-  aside{border-left:0;border-top:1px solid var(--line);max-height:44vh}
-  .page>:is(.logs,.form):not(:has(+aside)){grid-column:mid;grid-row:mid/aside}
-  aside probe-map{flex:none;height:var(--flat)}      /* it lies in any case */
-  .turn{display:none!important}.mod header:has(.turn){padding-right:26px}
+/* When a sort is done, its units come out of the probe, from the tip upwards. Only this once */
+@media (prefers-reduced-motion:no-preference){
+  .figure.new .units{animation:rise .9s cubic-bezier(.3,0,.2,1)}
+  @keyframes rise{from{clip-path:inset(100% 0 0 0)}to{clip-path:inset(0)}}
 }
-/* on a phone everything stacks, and the page scrolls as a whole */
-@media(max-width:680px){
-  .page{display:block;height:auto}
-  .side{border-right:0;border-bottom:1px solid var(--line);max-height:48vh}
-  .top{flex-wrap:wrap;gap:4px 12px;padding:8px 12px}
-  aside{max-height:none}
-  .board{min-height:320px}
-  .form{padding:0 14px 24px}
-  .part .f{grid-template-columns:minmax(0,1fr);gap:4px}
-  .part>:is(.note,.acts){margin-left:0}
-  .page>.mod.logs{height:70vh}
-  .log.all div div{grid-template-columns:6em 5em minmax(0,1fr)}.log.all i{display:none}
+@media (max-width:1100px){
+  main,main.two{grid-template-columns:200px minmax(0,1fr)}
+  aside{position:fixed;inset:0 0 0 auto;width:min(420px,100vw);outline:1px solid var(--rail)}
 }
-@media(prefers-reduced-motion:reduce){*,::before,::after{transition:none!important;animation:none!important}}
+@media (max-width:760px){
+  body{overflow:auto;height:auto}
+  main,main.two{grid-template-columns:minmax(0,1fr);height:auto}
+  nav ol{max-height:30vh}
+  article{padding:20px 16px;overflow:visible}
+  article>header{grid-template-columns:minmax(0,1fr)}
+  .go,.more{justify-content:flex-start}
+  .go p{text-align:left}
+  .probes{display:block}
+  .probe{grid-row:auto;grid-template-rows:none;margin-bottom:32px}
+  .figure{height:360px}
+}

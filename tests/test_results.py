@@ -1,0 +1,182 @@
+"""The numbers that the page draws. Everything is compared with what the pipeline itself reads."""
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from fake_session import ADC, write_session
+from pipeline.gui import results
+from pipeline.operations import load_probe
+from pipeline.probe import read_recording
+
+
+@pytest.fixture(scope='module')
+def three(tmp_path_factory):
+    """Three recordings in two sessions: the first one was stopped and started again."""
+    folder = tmp_path_factory.mktemp('three')
+    for i in range(3):
+        write_session(folder / f'part_{i}', probes=['ProbeA'], seconds=(9.0, 6.0, 12.0)[i], seed=i)
+    first = folder / 'part_0/Record Node 101/experiment1'
+    shutil.move(folder / 'part_1/Record Node 101/experiment1/recording1', first / 'recording2')
+    return [str(folder / 'part_0'), str(folder / 'part_2')]
+
+
+@pytest.fixture(scope='module')
+def synced(three, tmp_path_factory):
+    """The sync of these recordings, made with the code of the pipeline. Returns its folder and the length of each session."""
+    folder, config = tmp_path_factory.mktemp('synced'), {'session_paths': three}
+    probe, adc = load_probe('ProbeA', config), load_probe(ADC, config)
+    np.save(folder / 'sync_map.npy', probe.sync_to(adc))
+    for file, periods in zip(('periods_samples.npy', 'periods_timestamps.npy'), adc.periods()):
+        np.save(folder / file, periods)
+    return folder, [rec.get_total_samples() for rec in adc.recordings]
+
+
+def write_sort(folder, times, x, y, clusters, good=(), mua=(), noise=()):
+    folder.mkdir(parents=True, exist_ok=True)
+    np.save(folder / 'spike_times.npy', np.asarray(times, 'int64'))
+    np.save(folder / 'spike_positions.npy', np.column_stack([x, y]).astype('float32'))
+    np.save(folder / 'spike_clusters.npy', np.asarray(clusters, 'int32'))
+    shank, row, column = np.meshgrid(range(4), range(48), range(2), indexing='ij')
+    np.save(folder / 'channel_positions.npy', np.column_stack([shank.ravel() * 250 + column.ravel() * 32, row.ravel() * 15]).astype('float32'))
+    np.save(folder / 'channel_shanks.npy', shank.ravel().astype('float32'))
+    text = 'cluster_id\tKSLabel\n' + ''.join(f'{c}\t{"good" if c in good else "mua"}\n' for c in sorted({*good, *mua}))
+    (folder / 'cluster_KSLabel.tsv').write_text(text)
+    (folder / 'cluster_group.tsv').write_text(text)
+    return folder
+
+
+# ── Sync ──────────────────────────────────────────────────────
+
+def test_every_pulse_belongs_to_its_recording(three, synced):
+    folder, lengths = synced
+    periods = results.periods(folder, lengths)
+    assert periods[:, 0].tolist() == [0, 0, 1]
+    raw = results.raw_periods(three)
+    assert np.array_equal(periods[:, 1], raw[:, 1]) and np.allclose(periods, raw, atol=1e-9)    # the same without any sync
+    pieces = results.by_recording(np.load(folder / 'sync_map.npy'), periods)
+    probe, adc = load_probe('ProbeA', {'session_paths': three}), load_probe(ADC, {'session_paths': three})
+    assert [len(piece) for piece in pieces] == [min(len(a), len(b)) for (a, _), (b, _) in zip(probe.pulses, adc.pulses)]
+
+def test_a_miss_is_what_it_says():
+    adc = np.cumsum([.1, .5, .4, .3, .5, .4, .3, .5, .4, .3])
+    pulses = np.column_stack([adc * (1 + 20e-6), adc])      # 20 ppm faster is no miss
+    pulses = np.vstack([[0, 0], pulses, [4, 4]])            # the first and the last sample are no pulses
+    periods = np.array([[0, 0, 2.0], [1, 2.0, 4.0]])
+    assert results.largest(results.misses(pulses, periods)) < 1e-6
+    pulses[3, 1] -= 50e-6                                    # the ADC hears one pulse 50 µs early, so the probe is late
+    missed = results.misses(pulses, periods)
+    assert missed[0][1] == pytest.approx([adc[2] - 50e-6, 50], abs=1e-3)
+    assert results.largest(missed) == pytest.approx(50, abs=1e-3)
+
+def test_no_miss_across_the_border_of_two_recordings(synced):
+    folder, lengths = synced
+    missed = results.misses(np.load(folder / 'sync_map.npy'), results.periods(folder, lengths))
+    assert results.largest(missed) < 70
+    everything = np.array([[0, 0, 1e9]])
+    assert results.largest(results.misses(np.load(folder / 'sync_map.npy'), everything)) > 1000     # it matters
+
+def test_recordings_with_few_pulses():
+    periods = np.array([[0, 0, 1.0], [0, 1.0, 2.0], [1, 2.0, 3.0], [2, 3.0, 4.0]])
+    ends = [0, .999, 1, 1.999, 2, 2.999, 3, 3.999]          # of the recordings
+    pulses = np.repeat(np.sort([.1, 2.1, 2.2, 3.1, 3.2, 3.3, *ends]), 2).reshape(-1, 2)
+    missed = results.misses(pulses, periods)
+    assert [len(piece) for piece in missed] == [0, 0, 0, 1]
+    assert results.largest(missed[:1]) == 0
+
+
+# ── Spikes ────────────────────────────────────────────────────
+
+def test_a_sort_without_spikes(tmp_path):
+    empty = write_sort(tmp_path, [], [], [], [])
+    assert results.units([empty]) == [] and results.good_units(empty) == 0
+
+def test_units(tmp_path):
+    g = np.random.default_rng(0)
+    clusters = g.integers(0, 5, 20_000)
+    centre = np.array([[16, 100], [270, 300], [510, 20], [770, 700], [30, 400.0]])
+    places = np.clip(centre[clusters] + g.normal(0, 6, (20_000, 2)), 0, [782, 705])
+    folder = write_sort(tmp_path, np.arange(20_000), *places.T, clusters, good=[0, 1], mua=[2, 3, 4])
+    found = results.units([folder])
+    assert [unit['good'] for unit in found] == [True, True, False, False, False]
+    assert [unit['shank'] for unit in found] == [0, 1, 2, 3, 0]
+    for unit in found:
+        exact = np.median(places[clusters == unit['id']], axis=0)
+        assert abs(unit['x'] - exact[0]) <= 1.01 and abs(unit['y'] - exact[1]) <= 1.01
+        assert unit['spikes'] == (clusters == unit['id']).sum()
+
+def test_your_words_in_phy_count_more(tmp_path):
+    """phy gives a merged cluster a new number, and writes down only the clusters that got a word."""
+    y = np.repeat([100, 200, 300, 400, 500.0], 10)
+    folder = write_sort(tmp_path, range(50), y * 0, y, np.repeat([5, 5, 2, 3, 4], 10), good=[2, 3], mua=[4, 5])     # 0 and 1 became 5
+    (folder / 'cluster_group.tsv').write_text('cluster_id\tgroup\r\n2\tnoise\r\n4\tgood\r\n3\tunsorted\r\n', newline='')
+    assert {unit['id']: unit['good'] for unit in results.units([folder])} == {3: True, 4: True, 5: False}
+    assert results.good_units(folder) == 2
+    assert next(unit['y'] for unit in results.units([folder]) if unit['id'] == 5) in (100, 150, 200)
+    (folder / 'spike_clusters.npy').write_bytes(b'')        # without your word, nothing has to be read for the list
+    (folder / 'cluster_group.tsv').write_text((folder / 'cluster_KSLabel.tsv').read_text())
+    assert results.good_units(folder) == 2
+    np.save(folder / 'spike_clusters.npy', np.repeat([5, 5, 2, 3, 4], 10))
+    for file in folder.glob('*.tsv'):
+        file.unlink()
+    assert len(results.units([folder])) == 4 and not any(unit['good'] for unit in results.units([folder]))
+
+
+# ── The probe ─────────────────────────────────────────────────
+
+def test_the_probe_is_the_same_from_the_raw_and_the_joined_recording(full, sessions):
+    joined = results.geometry(results.read_probe(full / 'local/test/ProbeA/concat'))
+    assert joined == results.geometry(read_recording(sessions[0], 'ProbeA').get_probe().to_dict()) == json.loads(json.dumps(joined))
+    assert joined['shanks'] == 4 and np.allclose(joined['left'], 250 * np.arange(4) + joined['left'][0])     # two of its four shanks are in use
+    x, y, shanks = np.transpose(joined['contacts'])
+    assert sorted(zip(shanks, x - x.min(), y - y.min())) == [(k, side, height) for k in (0, 1) for side in (0, 32) for height in (0, 15)]
+    assert 0 < x.min() and x.max() < joined['wide'] and y.min() > 100       # the tip has no contacts
+
+def a_probe(shanks, x, y, tips):
+    outline = [corner for tip in tips for corner in ((tip - 35, 900), (tip - 35, 0), (tip, -175), (tip + 35, 0), (tip + 35, 900))]
+    return {'contact_positions': list(zip(x, y)), 'shank_ids': [str(k) for k in shanks], 'probe_planar_contour': outline}
+
+def test_where_the_contacts_of_a_probe_are():
+    # A Neuropixels 1.0 has one shank without a number
+    found = results.geometry(a_probe([''] * 4, [43, 11, 59, 27], [0, 0, 20, 20], [35]))
+    assert found['contacts'] == [[43, 175, 0], [11, 175, 0], [59, 195, 0], [27, 195, 0]] and (found['shanks'], found['wide']) == (1, 70)
+    # Two of four shanks are in use
+    found = results.geometry(a_probe([0, 0, 2], [8, 40, 540], [0, 15, 30], [24, 274, 524, 774]))
+    assert found['contacts'] == [[19, 175, 0], [51, 190, 0], [51, 205, 2]] and (found['shanks'], found['wide']) == (4, 70)
+    # An outline that does not have a tip for every shank, and a single contact
+    found = results.geometry(a_probe([0, 1, 1], [0, 250, 282], [0, 0, 0], [16]))
+    assert [contact[::2] for contact in found['contacts']] == [[20, 0], [20, 1], [52, 1]] and (found['shanks'], found['wide']) == (2, 72)
+    assert results.geometry(a_probe([0], [0], [0], [16]))['shanks'] == 1
+
+
+# ── The raw recordings ────────────────────────────────────────
+
+def test_a_probe_that_is_not_in_a_session(three):
+    assert results.raw_recordings(three, 'ProbeX') == [] and len(results.raw_periods(three, 'ProbeX')) == 0
+
+
+# ── Files ─────────────────────────────────────────────────────
+
+def test_the_space_of_a_folder_that_is_not_there_yet(tmp_path):
+    assert results.free(tmp_path / 'not/there/yet') == pytest.approx(shutil.disk_usage(tmp_path).free, rel=.2)       # others write too
+
+def test_no_file_stays_open(tmp_path, three, synced, full):
+    """On Windows, an open file cannot be replaced or deleted."""
+    for source in (synced[0], Path(three[0])):
+        shutil.copytree(source, tmp_path / source.name)
+    shutil.copytree(full / 'local/test/ProbeA/concat', tmp_path / 'concat')
+    write_sort(tmp_path / 'sort', [1, 2], [0, 0], [0, 0], [0, 0], good=[0])
+    kept = [results.periods(tmp_path / synced[0].name, synced[1]), results.units([tmp_path / 'sort']), results.good_units(tmp_path / 'sort'),
+            results.read_probe(tmp_path / 'concat'), results.raw_periods([tmp_path / Path(three[0]).name])]
+    if sys.platform == 'linux':
+        links = [f'/proc/self/fd/{n}' for n in os.listdir('/proc/self/fd')]
+        in_use = Path('/proc/self/maps').read_text() + ' '.join(os.readlink(link) for link in links if os.path.exists(link))
+        assert str(tmp_path) not in in_use
+    for file in [file for file in tmp_path.rglob('*') if file.is_file()]:
+        file.rename(file.with_suffix('.away'))          # fails on Windows if it is open
+    shutil.rmtree(tmp_path)
+    assert len(kept) == 5

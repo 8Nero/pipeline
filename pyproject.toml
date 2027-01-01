@@ -1,6 +1,6 @@
 [project]
 name = "pipeline"
-version = "0.2.0"
+version = "0.3.0"
 description = "Automated spike sorting pipeline"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -19,7 +19,6 @@ dependencies = [
     "matplotlib>=3.8",
     "kilosort>=4.1.7",
     "torch>=2.0",
-    "nicegui>=4.2,<5",
 ]
 
 [project.optional-dependencies]
@@ -30,7 +29,7 @@ dev = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-xdist>=3.6"]
+dev = ["pytest>=8", "pytest-xdist>=3.6", "playwright>=1.50"]
 
 [tool.pytest.ini_options]
 addopts = "-n 4 -W ignore"          # four at a time: most of them only wait

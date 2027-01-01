@@ -7,7 +7,7 @@ import pytest
 import yaml
 
 from pipeline.gui import configs
-from pipeline.gui.configs import change, check, find, free_name, make, read, short_names, new_name, write, wrong_folder, wrong_name
+from pipeline.gui.configs import change, check, find, compose, free_name, read, short_names, new_name, write, write_new, wrong_folder, wrong_name
 
 TEMPLATE = Path(__file__).parent.parent / 'config_template.yaml'
 GOOD = """# Mouse 12, Мышь
@@ -29,6 +29,12 @@ job_kwargs: {progress_bar: False}
 
 
 # ── Change ────────────────────────────────────────────────────
+
+def make(folder, *about, **values):
+    """Write the config of a new session, as the page does when you start it."""
+    name, text = compose(folder, *about, **values)
+    return write_new(folder / f'{name}.yaml', text)
+
 
 @pytest.mark.parametrize('name, value, old, now', [
     ('run_name', 'Monday 3', '"my_session"', "'Monday 3'"),

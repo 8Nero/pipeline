@@ -55,37 +55,33 @@ uv tool upgrade pipeline
 gui
 ```
 
-Set everything up on the page, no config file needed: choose the folder with your recordings, pick those that belong together, and choose a folder for the results. If you would rather write a config file, use the [terminal](#in-the-terminal).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/page_dark.png">
+  <img alt="The page: a list of sessions on the left. On the right two probes, with a dot for every unit beside the place where it was found (made-up data)" src="docs/page_light.png">
+</picture>
 
-On the left is a tree with all sessions. The open one has its recordings, and its probes with their steps. Click anything in the tree, and the tabs show it from different sides:
+`viz` shows when something happened, and this page shows where: each probe stands upright, and every dot is a unit at the height where the sort has found it. Strong dots are good units, pale ones are not. Point at a dot to see its number and its spikes.
 
-| Tab | What it shows |
+The first time, the page asks for three folders: where your recordings are, where the results go, and where to copy them. After that there is only one thing to do:
+
+1. New recordings show up in the list by themselves. Those of one animal on one day are one session.
+2. Press **Sort**. It goes on when you close the page or its terminal, in the line of `runner`, see below.
+3. When it is done, the list shows the good units of every probe. **Open folder** leads to the results.
+
+Each probe has one large number, and two lines below it:
+
+| | What it says |
 |---|---|
-| Create | a new session: pick its recordings in the tree, and its name and folders on the right |
-| Run | the recordings of all probes from left to right. On the right is the inspector for what you have picked, and below is its log |
-| Settings | all settings of the session, and how much space the run needs |
-| Logs | the log of the step that you have picked, or of the whole run. *Errors* leaves out all other lines |
+| large number | the good units. While the recordings are joined or sorted, how far that is, and the probe fills from its tip |
+| Clock | how far the sync pulses still land from those of the ADC after `sync` |
+| Server | whether the results are copied |
 
-The mark beside a step says how it is:
+If something fails, it is red and says why. **Continue** does again only what is missing.
 
-| Mark | Step |
-|---|---|
-| ✓ | done. `sync` also shows how far the two clocks still disagree after it, and `sort` the number of good units |
-| filling disc | running, and how long it still takes |
-| clock | waits for its turn, or for another step |
-| dot | not done. *stopped*: it was broken off, *Continue* does it again. If another step has to be repaired first, point at the dot to see which |
-| ↻ | out of date or deleted, *Continue* does it again |
-| red | failed, or the result cannot be right. Click it to see why |
-
-- **A step** has its result, such as the size or the number of spikes, when it ran and where its files are.
-- **A probe** shows its contacts as `viz` does: strong where the sort has found a good unit, lighter where there are only other units, and pale where there are none. Point at a contact to see its name, its height and its units. In a wide window the button beside Close lays the probe on its side below the plots, and the page remembers it. The tip is then at the left. The box beside its name in the tree leaves the probe out.
-- **A moment**: click on a plot to see the sync pulses of all probes at that time.
-- **The keyboard**: in the tree, the arrow keys go up and down, fold and unfold. Escape closes what you have opened.
-- **A new session** starts with the recordings that are in no session yet. It gets the folders and settings of the latest one, and you can change them before you start.
-- **Changes** are saved at once, and you can undo them.
-- **Remove from the list**, in the settings, only takes a session off the page. Its results stay in their folder.
-- **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.
+- **Before you sort**, you can drag the recordings into another order, leave one out or add one. Point at a probe to leave it out. Everything else is in **Settings**. With the keyboard, the arrow keys move a recording and Delete leaves it out.
+- **New sessions** get the settings of the latest one.
 - **A sort is only replaced after you say so**, here and on the server. The server keeps the old one in `old_sorts`. With *Keep both*, the new run becomes a session of its own, such as `monday_run2`.
+- **Remove from the list**, in the settings, only takes a session off the page. Its results stay in their folder.
 - Only the computer itself can open the page. For a workstation, use remote desktop.
 - **Runs of your own config files:** `gui /path/to/configs` shows them on the same page. Changes go into the files, and your comments stay. The page does not look at `overwrite`.
 
@@ -177,7 +173,7 @@ pipe /path/to/config.yaml --probes ProbeA ADC     # workstation 1
 pipe /path/to/config.yaml --probes ProbeB         # workstation 2
 ```
 
-`--status` looks on the server for probes that are not on this computer, so every workstation shows what the others have copied. On the page, switch off the probes that another workstation does.
+`--status` looks on the server for probes that are not on this computer, so every workstation shows what the others have copied. On the page, leave out the probes that another workstation does.
 
 A probe that is finished on the server is left alone, also if you delete it on this computer. To do it again here, use `--probes` and `overwrite: True`. If two workstations have sorted the same probe, the second copy stops and says so.
 
@@ -294,7 +290,7 @@ See the [tutorial notebook](tutorial.ipynb) for a detailed walkthrough.
 
 ## Tests
 
-The tests run the pipeline on small fake sessions in a few minutes. They need no GPU, because a stand-in takes the place of Kilosort4.
+The tests run the pipeline on small fake sessions in a few minutes. They need no GPU, because a stand-in takes the place of Kilosort4. Those of the page use the Chrome or Edge of your computer, and are skipped without one.
 
 ```bash
 uv run pytest

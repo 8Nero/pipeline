@@ -20,6 +20,9 @@ def seen(folder) -> look.Run:
 def states(run, probe='ProbeA') -> dict:
     return {step: run.jobs[step, probe].state for step in STEPS}
 
+def problems(run) -> list:
+    return [(step, probe, job.why or job.note) for (step, probe), job in run.jobs.items() if look.has_failed(run, step, probe) or job.wrong]
+
 ALL_DONE = dict.fromkeys(STEPS, 'done')
 
 
@@ -30,20 +33,15 @@ def test_results_that_are_only_on_the_server(finished):
     run = seen(finished)
     assert states(run) == ALL_DONE and run.stands == 'done'
     assert (run.jobs['sort', 'ProbeA'].shows, run.jobs['sort', 'ProbeA'].of) == ('2', 'of 4')
-    for kind in ('sync', 'sort', 'align'):
-        rows = look.strips(run, kind)['rows']
-        assert rows.keys() == {'ProbeA', 'ProbeB'} and all(all(row) for row in rows.values())
-    assert look.probe(run, 'ProbeA')['units'] == 4
-    assert look.moment(run, run.sessions[1].path, 3.0, .3)['lanes'][0][2].endswith('µs')
+    assert run.jobs['sync', 'ProbeA'].shows.endswith('µs')
+    assert len(look.probe(run, 'ProbeA')['units']) == 4
+    assert look.glance(finished / 'config.yaml', []).jobs['sort', 'ProbeA'].shows == '2'       # the list says the same
 
 
 def test_what_every_step_has_made(finished):
-    run, here = seen(finished), finished / 'local' / 'test'
+    run = seen(finished)
     shows = {probe: [run.jobs[step, probe].shows for step in STEPS if (step, probe) in run.jobs] for probe in run.probes}
-    concat = lambda probe: sum(file.stat().st_size for file in (here / probe / 'concat').rglob('*') if file.is_file())
-    assert shows['ProbeA'][0].endswith('µs') and shows['ProbeA'][2:] == ['2', '500', '']      # to add up a copy takes longer, so only its panel does it
-    assert shows['ProbeA'][1] == look.size(concat('ProbeA') + (here / 'ProbeA' / 'eeg.dat').stat().st_size)
-    assert shows[ADC] == ['', look.size(concat(ADC)), '']
+    assert shows['ProbeA'][0].endswith('µs') and shows['ProbeA'][1:] == ['', '2', '', ''] and shows[ADC] == ['', '', '']
     assert [look.size(count) for count in (0, 999, 1023, 8.51 * 1024 ** 3, 218.4 * 1024 ** 3)] == \
         ['0 B', '999 B', '0.999 KB', '8.51 GB', '218 GB']
     assert [look.micro(count) for count in (.2, 28.2, 999.4, 999.6, 1234, 9960, 99.6e3, 359e3, 3.4e6)] == \
@@ -185,9 +183,7 @@ def test_two_sessions_with_the_same_name(tmp_path):
     assert pipe(write_config(tmp_path, paths), '--only', 'sync') == 0
     run = seen(tmp_path)
     assert [session.name for session in run.sessions] == ['monday/sleep', 'tuesday/sleep']
-    first, second = look.strips(run, 'sync')['rows']['ProbeA']
-    assert first['line'] != second['line']
-    assert [look.moment(run, path, 3.0, .3)['lanes'][0][2][-2:] for path in paths] == ['µs', 'µs']
+    assert look.sync_errors(run, 'ProbeA')['periods'][:, 0].tolist() == [0, 1]
 
     write_config(tmp_path, paths[1:])           # and now one of them is left out
     assert look.place_of(seen(tmp_path), ['sleep', 'sleep']) == [0]
@@ -202,7 +198,6 @@ def test_a_session_that_cannot_be_read(tmp_path, sessions):
     run = seen(tmp_path)
     assert run.sessions[0].missing == '' and run.sessions[1].missing == look.GONE
     assert 'more than one experiment' in run.sessions[2].missing
-    assert 'more than one experiment' in look.moment(run, str(tmp_path / 'stopped'), 1.0, .3)['why']
 
     write_session(tmp_path / 'less')
     shutil.rmtree(next((tmp_path / 'less').rglob('continuous/OneBox-100.ProbeB')))
@@ -212,15 +207,6 @@ def test_a_session_that_cannot_be_read(tmp_path, sessions):
     assert run.stands == 'ready'
 
 
-def test_a_recording_without_the_adc(tmp_path):
-    write_session(tmp_path / 'raw')
-    shutil.rmtree(next((tmp_path / 'raw').rglob(f'continuous/OneBox-100.{ADC}')))
-    write_config(tmp_path, [str(tmp_path / 'raw')])
-    run = seen(tmp_path)
-    for what in (look.inputs(run, run.sessions[0].path, 1.0), look.moment(run, run.sessions[0].path, 1.0, .3)):
-        assert what == {'why': 'The ADC is not in this recording.'}
-
-
 def test_which_recordings_are_new(sessions):
     """A path can be written in more than one way."""
     known = {sessions[0].replace('recording_0', '/recording_0')}
@@ -228,10 +214,21 @@ def test_which_recordings_are_new(sessions):
     assert [session.path for _, day in found for session in day] == sessions[1:]
 
 
+def test_new_recordings_of_one_animal_and_day_belong_together(tmp_path):
+    """Also if every animal has a folder of its own. The latest day is first."""
+    for name in ('m1_2026-12-01_09-00-00', 'm1_2026-12-01_15-30-00', 'm2_2026-12-01_10-00-00', 'm1_2026-12-02_09-00-00'):
+        write_session(tmp_path / 'all' / name, probes=['ProbeA'], seconds=2.0)
+        write_session(tmp_path / 'each' / name[:2] / name[3:], probes=['ProbeA'], seconds=2.0)
+    for folder in ('all', 'each'):
+        found = [[Path(session.path).relative_to(tmp_path / folder).as_posix().replace('/', '_') for session in day]
+                 for _, day in look.new_recordings([str(tmp_path / folder)], set())]
+        assert found == [['m1_2026-12-02_09-00-00'], ['m2_2026-12-01_10-00-00'], ['m1_2026-12-01_09-00-00', 'm1_2026-12-01_15-30-00']], folder
+
+
 # ── What is wrong ─────────────────────────────────────────────
 
 @pytest.mark.parametrize('file, step, state, shows', [
-    ('sync_map.npy', 'sync', 'done', 'unreadable'), ('adc_spike_times.npy', 'align', 'out of date', 'unreadable'),
+    ('sync_map.npy', 'sync', 'done', 'unreadable'), ('adc_spike_times.npy', 'align', 'out of date', ''),
     ('kilosort/spike_clusters.npy', 'sort', 'done', 'unreadable'), ('kilosort/cluster_KSLabel.tsv', 'sort', 'done', 'unreadable'),
     ('status/sort.json', 'copy', 'done', ''),
 ])
@@ -242,10 +239,9 @@ def test_one_damaged_file_does_not_hide_the_rest(finished, file, step, state, sh
         run = seen(finished)
         assert run.jobs[step, 'ProbeA'].state in (state, 'out of date')
         assert run.jobs[step, 'ProbeA'].shows == shows or not content
-        assert run.jobs[step, 'ProbeA'].wrong == (run.jobs[step, 'ProbeA'].shows == 'unreadable') == any('cannot be read' in why for *_, why in run.problems)
+        assert run.jobs[step, 'ProbeA'].wrong == (run.jobs[step, 'ProbeA'].shows == 'unreadable') == any('cannot be read' in why for *_, why in problems(run))
         assert states(run, 'ProbeB') == ALL_DONE
-        for ask in ('sync', 'sort', 'align'):
-            assert 'ProbeB' in look.strips(run, ask)['rows']
+        assert len(look.probe(run, 'ProbeB')['units']) == 4
 
 
 def test_a_sync_that_cannot_be_right(finished, monkeypatch):
@@ -255,16 +251,16 @@ def test_a_sync_that_cannot_be_right(finished, monkeypatch):
     def problem(sync_map):
         np.save(file, sync_map)
         run = seen(finished)
-        assert run.jobs['sync', 'ProbeA'].wrong and [what[:2] for what in run.problems] == [('sync', 'ProbeA')]
+        assert run.jobs['sync', 'ProbeA'].wrong and [what[:2] for what in problems(run)] == [('sync', 'ProbeA')]
         assert not run.jobs['sync', 'ProbeB'].wrong
-        return run.problems[0][2]
+        return problems(run)[0][2]
     lost = good.copy()
     lost[20:, 0] = np.r_[good[21:, 0], good[-1, 0] + .3]
     assert 'some must be missing' in problem(lost)
     monkeypatch.setattr(look, 'SILENT', 2)
     early = (good[:, 1] < good[-1, 1] - 3)
     np.save(file, good[early])      # it stopped, so there is nothing wrong with its pulses
-    assert not seen(finished).problems and look.sync(seen(finished))['notes'] == ['ProbeA stops 3 s before the ADC in 1.']      # the short name of the page
+    assert not problems(seen(finished)) and look.early_ends(seen(finished), 'ProbeA') == ['ProbeA stops 3 s before the ADC in 1.']      # the short name of the page
     early[-2:] = True               # it went on, and the last sample of it and of the ADC are no pulses
     assert 'pulses of a recording stop 3 s before those of the ADC' in problem(good[early])
 
@@ -273,12 +269,12 @@ def test_a_sync_that_cannot_be_right(finished, monkeypatch):
     whole = np.load(adc)
     np.save(adc, whole[whole[:, 1] < whole[-1, 1] - 3])
     np.save(file, good[early])
-    assert [what[1] for what in seen(finished).problems][0] == 'ProbeA' and 'before it ends' in seen(finished).problems[0][2]
+    assert problems(seen(finished))[0][1] == 'ProbeA' and 'before it ends' in problems(seen(finished))[0][2]
 
     np.save(adc, whole)
     good[-1] += 5       # the ADC stopped first, which is no fault either
     np.save(file, good)
-    assert not seen(finished).problems
+    assert not problems(seen(finished))
 
 
 # ── What it reads from the status files ───────────────────────

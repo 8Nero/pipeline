@@ -2,13 +2,14 @@
 import os
 import shutil
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
 import yaml
 
 from fake_session import write_session
-from pipeline import run_script
+from pipeline import run_script, runner
 
 HERE = Path(__file__).parent
 os.environ['PYTHONPATH'] = os.pathsep.join([str(HERE / 'stand_in'), str(HERE.parent)])     # for the sort process
@@ -37,6 +38,20 @@ def finished(tmp_path, full, sessions):
     shutil.copytree(full, tmp_path / 'finished')
     write_config(tmp_path / 'finished', sessions)
     return tmp_path / 'finished'
+
+
+@pytest.fixture
+def own_line(tmp_path, monkeypatch):
+    """Gives a test a line and a memory of its own, and leaves nothing running."""
+    for name in ('HOME', 'USERPROFILE'):
+        monkeypatch.setenv(name, str(tmp_path / 'home'))
+    here = Path.cwd()
+    yield
+    os.chdir(here)
+    for run in reversed(runner.line()):
+        if run['state'] in ('waiting', 'running'):
+            with suppress(ValueError):      # it has ended just now
+                runner.stop(run['number'])
 
 
 def write_config(folder, sessions, **changes):
