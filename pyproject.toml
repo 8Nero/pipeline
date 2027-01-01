@@ -29,6 +29,14 @@ dev = [
     "cmap>=0.7.2",
 ]
 
+[dependency-groups]
+dev = ["pytest>=8", "pytest-xdist>=3.6"]
+
+[tool.pytest.ini_options]
+addopts = "-n 4 -W ignore"          # four at a time: most of them only wait
+testpaths = ["tests"]
+tmp_path_retention_count = 1        # the files of one run take gigabytes
+
 [project.scripts]
 pipe = "pipeline.run_script:main"
 runner = "pipeline.runner:main"

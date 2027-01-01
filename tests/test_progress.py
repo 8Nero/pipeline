@@ -337,7 +337,7 @@ def test_the_time_that_is_left(config, finished, sessions, printed):
 def test_a_run_while_it_goes_on(sessions, tmp_path, monkeypatch):
     for name in ('HOME', 'USERPROFILE'):
         monkeypatch.setenv(name, str(tmp_path))
-    monkeypatch.setenv('KILOSORT_TAKES', '6')
+    monkeypatch.setenv('KILOSORT_TAKES', '3')
     kwargs = {'n_jobs': 1, 'chunk_duration': '0.1s', 'progress_bar': True}
     file = write_config(tmp_path / 'one', sessions, job_kwargs=kwargs, per_shank=True)
     config, seen = load_config(file), {}

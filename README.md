@@ -297,7 +297,7 @@ See the [tutorial notebook](tutorial.ipynb) for a detailed walkthrough.
 The tests run the pipeline on small fake sessions in a few minutes. They need no GPU, because a stand-in takes the place of Kilosort4.
 
 ```bash
-uv run --with pytest pytest
+uv run pytest
 ```
 
 GitHub runs them after every push.

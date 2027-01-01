@@ -24,6 +24,6 @@ jobs:
           uv venv
           uv export --locked --no-emit-project --prune torch --prune kilosort --output-file "$RUNNER_TEMP/requirements.txt" --quiet
           uv pip install -r "$RUNNER_TEMP/requirements.txt"
-          uv pip install --no-deps -e . pytest iniconfig pluggy
+          uv pip install --no-deps -e .
       - name: Test
-        run: uv run --no-sync pytest -W ignore
+        run: uv run --no-sync pytest

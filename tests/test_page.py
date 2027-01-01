@@ -202,6 +202,7 @@ def test_a_sync_that_cannot_be_right(finished, monkeypatch):
     lost = good.copy()
     lost[20:, 0] = np.r_[good[21:, 0], good[-1, 0] + .3]
     np.save(file, lost)
+    monkeypatch.setattr(page, 'FULL', 1)
 
     async def steps(window):
         await window.click('1 problem')
@@ -927,7 +928,7 @@ def test_you_open_another_session_before_the_first_has_started(finished, session
     on_page(finished, steps, '/?run=a.yaml')
 
 
-def test_another_workstation_copies_its_probe(finished):
+def test_another_workstation_copies_its_probe(finished, monkeypatch):
     """Its joined file takes long. Until its sort is there, the time that is left cannot be known."""
     there = finished / 'remote' / 'test' / 'ProbeB'
     shutil.rmtree(finished / 'local' / 'test' / 'ProbeB')
@@ -935,6 +936,7 @@ def test_another_workstation_copies_its_probe(finished):
         shutil.rmtree(there / folder)
     record = {'state': 'running', 'started': '2026-01-01 10:00:00+01:00', 'computer': 'RIG-2', 'settings': {}}
     write_record(there / 'status' / 'copy.json', record)
+    monkeypatch.setattr(page, 'FULL', 1)
 
     async def steps(window):
         await window.see('ProbeA, sort: done', 'button.cell')
