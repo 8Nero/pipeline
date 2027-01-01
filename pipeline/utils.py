@@ -97,7 +97,7 @@ def timed(fn):
         result = fn(*args, **kwargs)
         elapsed = time.perf_counter() - t0
         log = logger
-        if args and hasattr(args[0], 'name'):
+        if args and hasattr(args[0], 'name') and not isinstance(args[0], si.BaseRecording):      # a recording has a name too, that of its class
             log = log.bind(probe=probe_label(args[0].name))
         log.success(f"{fn.__name__} completed in {format_duration(elapsed)}")
         return result

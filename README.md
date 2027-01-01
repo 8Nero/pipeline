@@ -57,7 +57,16 @@ gui
 
 Set everything up on the page, no config file needed: choose the folder with your recordings, pick those that belong together, and choose a folder for the results. If you would rather write a config file, use the [terminal](#in-the-terminal).
 
-The page shows a run on one board: the recordings from left to right, a row for each probe and a column for each step. Click anything to open it. A step and a probe open on the right, a moment of a recording opens below the board.
+On the left is a tree with all sessions. The open one has its recordings, and its probes with their steps. Click anything in the tree, and the tabs show it from different sides:
+
+| Tab | What it shows |
+|---|---|
+| Create | a new session: pick its recordings in the tree, and its name and folders on the right |
+| Run | the recordings of all probes from left to right. On the right is the inspector for what you have picked, and below is its log |
+| Settings | all settings of the session, and how much space the run needs |
+| Logs | the log of the step that you have picked, or of the whole run. *Errors* leaves out all other lines |
+
+The mark beside a step says how it is:
 
 | Mark | Step |
 |---|---|
@@ -68,11 +77,13 @@ The page shows a run on one board: the recordings from left to right, a row for 
 | ↻ | out of date or deleted, *Continue* does it again |
 | red | failed, or the result cannot be right. Click it to see why |
 
-- **A step** has its result, such as the size or the number of spikes, and its log. Join, sort and copy also have settings.
-- **A probe** shows its contacts as `viz` does: strong where the sort has found a good unit, lighter where there are only other units, and pale where there are none. Point at a contact to see its name, its height and its units. In a wide window the button beside Close lays the probe on its side below the board, and the page remembers it. The tip is then at the left.
+- **A step** has its result, such as the size or the number of spikes, when it ran and where its files are.
+- **A probe** shows its contacts as `viz` does: strong where the sort has found a good unit, lighter where there are only other units, and pale where there are none. Point at a contact to see its name, its height and its units. In a wide window the button beside Close lays the probe on its side below the plots, and the page remembers it. The tip is then at the left. The box beside its name in the tree leaves the probe out.
+- **A moment**: click on a plot to see the sync pulses of all probes at that time.
+- **The keyboard**: in the tree, the arrow keys go up and down, fold and unfold. Escape closes what you have opened.
 - **A new session** starts with the recordings that are in no session yet. It gets the folders and settings of the latest one, and you can change them before you start.
 - **Changes** are saved at once, and you can undo them.
-- **Remove from the list** only takes a session off the page. Its results stay in their folder.
+- **Remove from the list**, in the settings, only takes a session off the page. Its results stay in their folder.
 - **Start** puts the run in the line of `runner`, see below. It goes on when you close the page or its terminal.
 - **A sort is only replaced after you say so**, here and on the server. The server keeps the old one in `old_sorts`. With *Keep both*, the new run becomes a session of its own, such as `monday_run2`.
 - Only the computer itself can open the page. For a workstation, use remote desktop.
@@ -286,7 +297,7 @@ See the [tutorial notebook](tutorial.ipynb) for a detailed walkthrough.
 The tests run the pipeline on small fake sessions in a few minutes. They need no GPU, because a stand-in takes the place of Kilosort4.
 
 ```bash
-uv run --with pytest pytest
+uv run pytest
 ```
 
 GitHub runs them after every push.

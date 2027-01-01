@@ -1,11 +1,11 @@
-"""The panels: on the right one for a step and one for a probe, or for the session if neither is open. Below the board one for a
-moment of a recording."""
+"""The panels. On the right is the inspector: what there is to know about the thing that is picked in the tree. Below the plots are a
+moment of a recording and the log. The settings and the logs have a tab of their own."""
 import json
 from pathlib import Path
 
 from ..utils import ADC, probe_label
-from .board import CLOSE, LEFT, LIE, RIGHT, STAND, clock_time, colour, icon, names, paths, plain
-from .draw import folder_field, tag
+from .board import (CLOSE, DOWN, LEFT, LIE, RIGHT, STAND, UP, clock, clock_time, colour, day, duration, icon, names, paths, plain)
+from .draw import folder_field, tag, text_field
 from .look import size
 
 ZOOMS = [(4, '4 s'), (.4, '0.4 s'), (3e-4, '0.3 ms')]
@@ -23,7 +23,7 @@ def under(page) -> list[str]:
     return [kind for kind in opened(page) if kind == 'moment' or kind == 'probe' and page.lying and page.open['probe'] != ADC]
 
 def below(page) -> list:
-    return [PANELS[kind](page) for kind in reversed(under(page))]
+    return [*[PANELS[kind](page) for kind in reversed(under(page))], dock(page)]
 
 def flat(page) -> int:
     """How many pixels a probe needs from side to side if it lies: for its scale, and for the columns of contacts of every shank."""
@@ -32,17 +32,16 @@ def flat(page) -> int:
     return 28 + probe['shanks'] * max(37, 8 * probe['columns'])
 
 def beside(page):
-    """The column on the right. It is always there, so the plots keep their width when something opens."""
+    """The inspector. It is always there, so the plots keep their width when something is picked."""
     return tag('aside', *([PANELS[kind](page) for kind in opened(page) if kind not in under(page)] or [session_panel(page)]))
 
 
 # ── Small things ──────────────────────────────────────────────
 
-def panel(page, kind: str, title: str, tools: list, body: list, foot: list, style: str = '', of: str = ''):
-    """of: what the title is about, for screen readers. For the eye it is marked elsewhere."""
+def panel(page, kind: str, title: str, tools: list, body: list, foot: list, style: str = ''):
     close = tag('button.x', icon(CLOSE), on_click=lambda _: page.close(kind), aria_label='Close', title='Close') if kind in PANELS else None
     return tag(f'section.mod.{kind}', tag('header', tag('h2', title, title=title), *tools, close), *body, tag('footer', *foot) if any(foot) else None,
-               key=kind, style=style, aria_label=f'{of}, {title}' if of else title)
+               key=kind, style=style, aria_label=title)
 
 def choice(label: str, options: list, picked, choose, off: bool = False, kind: str = ''):
     """A few buttons, one of them pressed. options: (value, text)"""
@@ -67,6 +66,14 @@ def files(page, folder: Path, rows: list):
     cells = [cell for name, count, more in rows for cell in (place(page, folder / name), tag('b', size(count)), tag('small', more))]
     return tag('div.files', *cells)
 
+def facts(rows: list):
+    """rows: what it is, and a text or a tag. Those without anything are left out."""
+    return tag('dl.facts', *[tag('div', tag('dt', words), tag('dd', value), key=words) for words, value in rows if value])
+
+def when(moment: str) -> str:
+    """22 Dec 18:40, from 2026-12-22 18:40:00+01:00"""
+    return f'{day(moment[:10])} {moment[11:16]}'
+
 def place(page, path, shown: str = ''):
     """A path that opens in the file manager."""
     return tag('button.place', shown or path.name, on_click=lambda _: page.open_path(path), title=str(path))
@@ -74,13 +81,22 @@ def place(page, path, shown: str = ''):
 
 # ── The session ───────────────────────────────────────────────
 
+STANDS = {'empty': '', 'ready': 'not started', 'partly': 'not finished'}
+
 def session_panel(page):
-    """As long as nothing is open: where everything is."""
+    """As long as nothing else is picked."""
     run, config = page.run, page.run.config
-    folders = [('Results', config['local_output']), ('Copies', config.get('remote_output'))]
-    return tag('section.mod.session', tag('div.face', None if page.own else setting('Config', place(page, run.path)),
-                                          *[setting(words, place(page, folder, str(folder))) for words, folder in folders if folder],
-                                          note('Click Join, Sort or Copy for their settings.') if run.stands == 'ready' else None),
+    seconds, taking_part = sum(one.seconds or 0 for one in run.sessions), [probe for probe in run.probes if probe not in run.off]
+    done = sum(job.state == 'done' for job in run.jobs.values())
+    rows = [('State', tag('span.wrong', 'failed') if run.failed else STANDS.get(run.stands, run.stands)),
+            ('Steps', f'{done} of {len(run.jobs)} done' if run.jobs else ''),
+            ('Recordings', f'{len(run.sessions)}, {duration(seconds / 60)}' if seconds else str(len(run.sessions))),
+            ('Probes', names(taking_part)),
+            ('EEG', f'{config["target_fs"]:g} Hz' if config.get('target_fs') else 'off'),
+            ('Shanks', 'sorted apart' if config.get('per_shank') else 'sorted together')]
+    folders = [('Results', config['local_output']), ('Copies', config.get('remote_output'))] + [('Config', run.path)] * (not page.own)
+    return tag('section.mod.session', tag('header', tag('h2', run.name)), facts(rows),
+               *[tag('div.path', tag('small', words), place(page, folder, str(folder)), key=words) for words, folder in folders if folder],
                key='session', aria_label='Session')
 
 
@@ -145,32 +161,12 @@ def moment_panel(page):
 # ── A step ────────────────────────────────────────────────────
 
 def step_panel(page):
+    """What a job has made, or how far it is. Its log is in the panel below, and its settings have a tab."""
     run, (step, probe) = page.run, page.open['step']
     mine = [name for name in run.probes if (step, name) in run.jobs]
-    if probe not in mine:
-        probe = mine[0] if mine else None
     job = run.jobs.get((step, probe))
-    face = page.face_of(step, job)
-    whole = step == 'sync' and face == 'result'      # it is about all probes
-
-    tools = []
-    if face == 'settings':
-        tools = [tag('small', 'All probes')]
-    elif len(mine) > 1 and not whole:
-        short = [probe_label(name).removeprefix('Probe') for name in mine]
-        labels = short if len(set(short)) == len(short) else [probe_label(name) for name in mine]
-        tools = [choice('Probe', list(zip(mine, labels)), probe, lambda name: page.open_step(step, name))]
-    ran = bool(job and job.state)
-    tabs = [('settings', 'Settings')] * (step in SETTINGS) + [('result', 'Progress' if ran and job.state == 'running' else 'Result'),
-                                                              ('log', 'Log')] * ran
-    head = [choice('View', tabs, face, page.set_face, kind='.tabs')] if len(tabs) > 1 else []
-    if face == 'settings':
-        body = SETTINGS[step](page)
-        if run.locked:
-            body.append(note('Locked while it runs.' if run.stands == 'running' else 'Locked while it waits. Cancel it to change them.'))
-    elif face == 'log':
-        body = log(page, step, probe, job)
-    elif job is None:
+    title, ran = f'{probe_label(probe)} {step}', bool(job and job.state)
+    if job is None:
         body = [note('This step is off.')]
     elif job.state == 'running':
         body = progress(page, step, probe, job)
@@ -178,24 +174,27 @@ def step_panel(page):
         body = [note('Not run yet.')]
     else:       # a sort that has failed or was removed would say 0 units
         body = RESULTS[step](page, probe, job) if step == 'sync' or job.state in ('done', 'out of date') else []
-    if face != 'settings' and ran and job.state != 'running':
-        why = trouble(run, step, mine if whole else [probe])
+    again = []
+    if ran and job.state != 'running':
+        why = trouble(run, step, mine if step == 'sync' else [probe])       # the pulses are those of all probes
         if step == 'copy' and not run.server:
             why.append(note('The server cannot be reached, so the copy was not checked.'))
+        body = why + body
         possible = step == 'sort' or step != 'sync' and probe not in run.elsewhere      # the others need files that are not here
-        possible &= not run.locked and (face == 'result' or job.state != 'done')     # nobody looks for it above the log of a good one
-        again = again_button(page, step, probe) if possible else []
-        body = (why + again + body) if face == 'log' else (why + body + again)
+        again = again_button(page, step, probe) if possible and not run.locked else []
 
-    made = []
-    if face == 'result' and ran and step == 'copy' and run.config.get('remote_output'):
-        folder = run.config['remote_output'] / probe
-        made = [place(page, folder, str(folder))]
-    elif face == 'result' and ran and step in FILES:
+    made = None
+    if ran and step == 'copy' and run.config.get('remote_output'):
+        made = place(page, run.config['remote_output'] / probe, str(run.config['remote_output'] / probe))
+    elif ran and step in FILES:
         file = '' if step == 'align' and run.config.get('per_shank') else FILES[step]       # there is one for each shank
-        made = [place(page, run.config['local_output'] / probe / file)]
-    return panel(page, 'step', step.capitalize(), tools, head + [tag('div.face', *body, key=face, style=colour(run, probe) if probe else '')],
-                 made, of=probe_label(probe) if probe and face != 'settings' and not whole else '')
+        made = place(page, run.config['local_output'] / probe / file)
+    record = job.record if ran else {}
+    rows = [('Started', when(record['started']) if record.get('started') else ''),
+            ('Took', duration(record['seconds'] / 60) if job and job.state != 'running' and record.get('seconds') else ''),
+            ('Ends', f'about {clock(job.left)}' if job and job.left is not None else ''),
+            ('Computer', record.get('computer')), ('Folder' if step in ('sort', 'copy') else 'File', made)]
+    return panel(page, 'step', title, [], [tag('div.face', *body, facts(rows), *again, key=title, style=colour(run, probe))], [], colour(run, probe))
 
 def trouble(run, step: str, probes: list) -> list:
     """What is not right with these jobs. It says of which probe only if not all have it."""
@@ -230,16 +229,46 @@ def again_button(page, step: str, probe: str) -> list:
     return [tag('div.acts', tag('button.btn.little', 'Run again', key='again', on_click=action))]
 
 
-# Settings
+# ── The settings ──────────────────────────────────────────────
+
+def settings_page(page) -> list:
+    """All settings of a session, step by step. They are the same for all probes. Beside them, how much of a disk the run needs."""
+    run = page.run
+    locked = 'Locked while it runs.' if run.stands == 'running' else 'Locked while it waits. Cancel it to change them.' if run.stands == 'waiting' else \
+        'This is the copy of a run, so nothing can change.' if run.locked else ''
+    parts = [('Session', '', session_settings(page)), ('Join', 'one file of all recordings, and the EEG', join_settings(page)),
+             ('Sort', 'with Kilosort', sort_settings(page)), ('Copy', 'to a server', copy_settings(page))]
+    space = [tag('section.mod', tag('header', tag('h2', title)), shown, key=side, aria_label=title) for side, title in
+             (('local', 'Space for the results'), ('remote', 'Space for the copy')) if run.config.get(f'{side}_output') and (shown := disk(page, side))]
+    return [tag('section.form', note(locked) if locked else None,
+                *[tag('section.part', tag('h2', words, tag('small', about) if about else None), *controls, key=words, aria_label=words)
+                  for words, about, controls in parts], key='form', aria_label='Settings'),
+            tag('aside', *space) if space else None]
+
+def session_settings(page) -> list:
+    """The name cannot change if there is a folder with this name."""
+    run = page.run
+    named = any(job.state in ('done', 'out of date') for job in run.jobs.values())
+    return [setting('Name', tag('p', run.name)) if run.locked or named else setting('Name', text_field(run.name, page.rename, aria_label='Name')),
+            None if page.own else setting('Config', place(page, run.path)), *(removal(page) if page.own else [])]
+
+def removal(page) -> list:
+    """Take a session off the list. Asks first."""
+    path = page.run.path
+    if page.asks != ('remove', path):
+        return [tag('div.acts', tag('button.btn.little', 'Remove from the list', key='remove', disabled=page.run.locked,
+                                    on_click=lambda _: page.ask(('remove', path))))]
+    return [note('The results stay in their folder. Remove this session from the list?'),
+            tag('div.acts', tag('button.btn.little', 'Remove', key='yes', disabled=not page.ripe, on_click=lambda _: page.forget(path)),
+                tag('button.btn.little', 'Keep it', key='no', on_click=lambda _: page.ask(None)))]
 
 def join_settings(page) -> list:
     config, locked = page.run.config, page.run.locked
     rates = sorted({None, 1000, 1250, 2500, config.get('target_fs')}, key=lambda rate: rate or 0)
-    return [disk(page, 'local'),
-            setting('Results', folder_field(page, 'Folder for the results', page.folder_of('local_output'),
+    return [setting('Results', folder_field(page, 'Folder for the results', page.folder_of('local_output'),
                                             lambda text: page.set('local_output', text), disabled=locked)),
-            setting('eeg.dat', tag('div.unit', choice('Samples per second of eeg.dat', [(rate, f'{rate:g}' if rate else 'Off') for rate in rates],
-                                                      config.get('target_fs'), lambda rate: page.set('target_fs', rate), locked), tag('small', 'Hz')))]
+            setting('EEG', tag('div.unit', choice('Samples per second of eeg.dat', [(rate, f'{rate:g}' if rate else 'Off') for rate in rates],
+                                                  config.get('target_fs'), lambda rate: page.set('target_fs', rate), locked), tag('small', 'Hz')))]
 
 def sort_settings(page) -> list:
     apart = bool(page.run.config.get('per_shank'))
@@ -249,14 +278,12 @@ def sort_settings(page) -> list:
 
 def copy_settings(page) -> list:
     config, locked = page.run.config, page.run.locked
-    on = config.get('remote_output') is not None
     to = setting('To', folder_field(page, 'Folder for the copy', page.folder_of('remote_output'),
                                     lambda text: page.set('remote_output', text or None), disabled=locked, placeholder='nowhere'))
-    if not on:
+    if config.get('remote_output') is None:
         return [to]
-    return [disk(page, 'remote'), to,
-            setting('Joined files', choice('Joined files', [(True, 'Copy'), (False, 'Leave out')], config.get('copy_joined', True),
-                                           lambda value: page.set('copy_joined', value), locked)),
+    return [to, setting('Joined files', choice('Joined files', [(True, 'Copy'), (False, 'Leave out')], config.get('copy_joined', True),
+                                               lambda value: page.set('copy_joined', value), locked)),
             *others(page)]
 
 def others(page) -> list:
@@ -282,10 +309,8 @@ def disk(page, where: str):
                tag('p.much-less', tag('small', 'Needs '), tag('b', size(need)), tag('small', f', {size(free)} free'),
                    None if fits else tag('b.wrong', ' Not enough space')), key='disk')
 
-SETTINGS = {'join': join_settings, 'sort': sort_settings, 'copy': copy_settings}
 
-
-# While it runs
+# ── A step while it runs, and what it has made ──────────────────
 
 def progress(page, step: str, probe: str, job) -> list:
     """The phases of a job and how far the present one is, as its log says."""
@@ -298,9 +323,6 @@ def progress(page, step: str, probe: str, job) -> list:
     else:
         shown = [much('…', 'running')]
     return [*shown, note(job.note[0].upper() + job.note[1:]) if job.note else None]
-
-
-# Results
 
 def sync_result(page, probe, job) -> list:
     seen = page.know('sync') or {}
@@ -350,10 +372,41 @@ def copy_result(page, probe, job) -> list:
 
 RESULTS = {'sync': sync_result, 'join': join_result, 'sort': sort_result, 'align': align_result, 'copy': copy_result}
 
-def log(page, step: str, probe: str, job) -> list:
-    """What the job wrote down. The last lines are in view, see .log in style.css."""
-    seen = page.know('log', step, probe) or []
-    lines = [tag(f'div{".wrong" if wrong else ""}', tag('span', time), text) for time, text, wrong in seen]
-    return [tag('div.log', tag('div', *lines), tabindex='0', role='region', aria_label='Log', key=f'{step} {probe}')]
+
+# ── The log ───────────────────────────────────────────────────
+
+def log(page) -> tuple:
+    """What the panel is about, and its lines: those of the step that is picked, or else those of the whole run."""
+    run, there = page.run, page.open['step']
+    if there and there in run.jobs:
+        title, style = f'{probe_label(there[1])} {there[0]}', colour(run, there[1])
+        found = page.know('log', *there)
+        lines = [(time, '', '', text, wrong) for time, text, wrong in found or []]
+    else:
+        title, style, found = 'whole run', '', page.know('run_log')
+        lines = found or []
+    if page.only_wrong and page.tab == 'logs':
+        lines = [line for line in lines if line[-1]]
+    labels = {probe_label(probe): colour(run, probe) for probe in run.probes}
+    shown = [tag(f'div{".wrong" if wrong else ""}', tag('time', time), tag('b', probe if probe in labels else '', style=labels.get(probe, '')) if not there else None,
+                 tag('i', step) if not there else None, tag('span', text)) for time, probe, step, text, wrong in lines]
+    if not shown:
+        shown = [tag('div.none', '…' if found is None else 'No errors.' if found else 'Nothing has run yet.')]
+    return title, style, tag(f'div.log{"" if there else ".all"}', tag('div', *shown), tabindex='0', role='region', aria_label='Log', key=title)
+
+def dock(page):
+    """The log below the plots. It can be folded, so that they have more room."""
+    title, style, lines = log(page) if page.docked else ('', '', None)
+    words = 'Fold the log' if page.docked else 'Show the log'
+    return tag(f'section.mod.dock{"" if page.docked else ".folded"}',
+               tag('header', tag('h2', 'Log'), tag('small', title, style=style),
+                   tag('button.x', icon(DOWN if page.docked else UP), on_click=page.fold_log, aria_label=words, title=words, aria_expanded=str(page.docked).lower())),
+               lines, key='dock', aria_label='Log')
+
+def logs_page(page) -> list:
+    title, style, lines = log(page)
+    return [tag('section.mod.logs', tag('header', tag('h2', title[0].upper() + title[1:], style=style),
+                                        choice('Lines', [(False, 'All'), (True, 'Errors')], page.only_wrong, page.set_wrong)),
+                lines, key='logs', aria_label='Log')]
 
 PANELS = {'step': step_panel, 'probe': probe_panel, 'moment': moment_panel}

@@ -1,6 +1,6 @@
 """Runs the pipeline on a small fake session. Needs no GPU: Kilosort is replaced by tests/stand_in.
 
-    uv run --with pytest pytest
+    uv run pytest
 """
 import shutil
 import tomllib

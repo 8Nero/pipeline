@@ -80,6 +80,11 @@ class Run:
         """Whether its settings cannot change now. The copy that the runner keeps never changes."""
         return self.stands in ('waiting', 'running') or self.path.parent == runner.file(0, 'yaml').parent
 
+    @property
+    def failed(self) -> bool:
+        """Whether a job has failed, also if the run was started in a terminal, so that the line knows nothing of it."""
+        return self.stands not in ('waiting', 'running', 'broken off') and any(job.state == 'failed' for job in self.jobs.values())
+
     def session(self, path: str) -> Session | None:
         """None if it was left out meanwhile."""
         return next((session for session in self.sessions if session.path == path), None)
@@ -678,3 +683,7 @@ def copied(run: Run, name: str) -> int | None:
 @asked
 def log(run: Run, step: str, name: str) -> list:
     return progress.job_log(step, name, run.config)
+
+@asked
+def run_log(run: Run) -> list:
+    return progress.run_log(run.config)

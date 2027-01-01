@@ -200,6 +200,23 @@ def test_the_log_of_each_job(config, finished):
     assert [text for _, text, _ in progress.job_log('sort', 'ProbeA', config)] == texts['sort', 'ProbeA']       # not "Already done"
 
 
+def test_the_log_of_a_run(config, finished, sessions, monkeypatch):
+    """All jobs in the order in which they ran, but only those of the latest run."""
+    lines = progress.run_log(config, last=10000)
+    assert [(probe, step) for _, probe, step, text, _ in lines if text.startswith('Job ')][:2] == [('ADC', 'sync'), ('ProbeA', 'sync')]
+    assert lines[-1][3].startswith('Copied') and not any(wrong for *_, wrong in lines) and not any('---' in text or '===' in text for *_, text, _ in lines)
+    assert progress.run_log(config, last=3) == lines[-3:]
+    assert {probe for _, probe, *_ in lines} == {'', 'ADC', 'ProbeA', 'ProbeB'}      # and not the name of a recording
+
+    time.sleep(1.1)
+    monkeypatch.setenv('KILOSORT_FAILS_FOR', 'ProbeA')
+    assert pipe(write_config(finished, sessions, overwrite=True), '--only', 'sort') == 1
+    lines = progress.run_log(config)
+    assert {step for _, _, step, *_ in lines} & {'sync', 'join'} == set()
+    assert any(probe == 'ProbeA' and 'No spikes detected' in text for _, probe, _, text, wrong in lines if wrong)
+    assert progress.run_log({**config, 'run_name': 'other'}) == []
+
+
 def test_the_log_of_a_failed_sort(config, finished, sessions, monkeypatch):
     """Says once what went wrong, without the lines of code."""
     time.sleep(1.1)
@@ -218,13 +235,13 @@ def test_the_log_of_a_failed_sort(config, finished, sessions, monkeypatch):
 
 def test_the_rest_of_a_run_as_it_really_goes(monkeypatch):
     """Jobs that only wait, side by side in run_script.run."""
-    dice, names, took, scale = random.Random(1), ['OneBox-ADC', 'ProbeA', 'ProbeB', 'ProbeC'], {}, .04
+    dice, names, took, scale = random.Random(15), ['OneBox-ADC', 'ProbeA', 'ProbeB', 'ProbeC'], {}, .04
     for step in STEPS:
         monkeypatch.setattr(run_script.operations, step, lambda name, config, step=step: time.sleep(took[step, name] * scale))
     for _ in range(8):
         steps = [step for step in STEPS if dice.random() < .8] or ['copy']
         jobs = plan(names, steps)
-        took.update({job: dice.choice([1, 2, 3, 5]) for job in jobs})
+        took.update({job: dice.uniform(1, 5) for job in jobs})      # not whole seconds: if two end together, chance says what comes next
         for attempt in range(5):        # a busy computer takes longer
             t0 = time.perf_counter()
             assert run(jobs, {}, side_by_side=True) == {}
@@ -320,7 +337,7 @@ def test_the_time_that_is_left(config, finished, sessions, printed):
 def test_a_run_while_it_goes_on(sessions, tmp_path, monkeypatch):
     for name in ('HOME', 'USERPROFILE'):
         monkeypatch.setenv(name, str(tmp_path))
-    monkeypatch.setenv('KILOSORT_TAKES', '6')
+    monkeypatch.setenv('KILOSORT_TAKES', '3')
     kwargs = {'n_jobs': 1, 'chunk_duration': '0.1s', 'progress_bar': True}
     file = write_config(tmp_path / 'one', sessions, job_kwargs=kwargs, per_shank=True)
     config, seen = load_config(file), {}
