@@ -61,6 +61,13 @@ def pipe(config, *options):
     return 0
 
 
+def without_kilosort(folder, monkeypatch):
+    """The sort process cannot import Kilosort, also if the real one is installed."""
+    (folder / 'no_kilosort').mkdir()
+    (folder / 'no_kilosort' / 'kilosort.py').write_text("raise ImportError('not installed')")
+    monkeypatch.setenv('PYTHONPATH', os.pathsep.join([str(folder / 'no_kilosort'), os.environ['PYTHONPATH']]))
+
+
 def results(folder):
     """Every result below the folder with its content."""
     return {p.relative_to(folder).as_posix(): p.read_bytes()

@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from conftest import pipe, results, write_config
+from conftest import pipe, results, without_kilosort, write_config
 from pipeline import operations, status
 from pipeline.status import read, state
 from pipeline.utils import STEPS, load_config
@@ -78,7 +78,7 @@ def test_a_failed_sort_says_why(sessions, tmp_path, monkeypatch):
     assert 'ValueError: No spikes detected' in why(config, 'sort')
 
     # Kilosort does not even start: the reason from before must not be told again
-    monkeypatch.setenv('PYTHONPATH', os.environ['PYTHONPATH'].split(os.pathsep)[1])
+    without_kilosort(tmp_path, monkeypatch)
     monkeypatch.delenv('KILOSORT_FAILS_FOR')
     assert pipe(config, '--only', 'sort', '--probes', 'ProbeA') == 1
     assert 'exit code 1' in why(config, 'sort')
@@ -166,9 +166,9 @@ def test_only_one_sort_is_made_again(finished, sessions, capfd):
     assert states(changed, 'ProbeB') == ALL_DONE and states(changed, 'ProbeA')['sort'] == 'out of date'
 
 
-def test_an_old_sort_does_not_pass_for_the_new_one(finished, sessions, monkeypatch):
+def test_an_old_sort_does_not_pass_for_the_new_one(finished, sessions, tmp_path, monkeypatch):
     """The new sort does not even start. The old one is still there and could be used again, but does not count."""
-    monkeypatch.setenv('PYTHONPATH', os.environ['PYTHONPATH'].split(os.pathsep)[1])       # without Kilosort
+    without_kilosort(tmp_path, monkeypatch)
     config, sorted_dir = write_config(finished, sessions[::-1], overwrite=True), finished / 'local' / 'test' / 'ProbeA' / 'kilosort'
     before = {file.read_bytes() for file in sorted_dir.iterdir()}
     assert pipe(config, '--probes', 'ProbeA', 'ADC') == 1

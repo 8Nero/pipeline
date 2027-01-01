@@ -301,7 +301,7 @@ def test_no_file_stays_open(tmp_path, three, synced, full):
     kept = [plots.periods(tmp_path / synced[0].name, synced[1]), plots.cloud([tmp_path / 'sort'], 10), plots.units([tmp_path / 'sort']),
             plots.tissue(tmp_path / 'sort'), plots.read_probe(tmp_path / 'concat'), plots.raw_pulses(recording, 'ProbeA'),
             plots.raw_inputs(recording, 1, 2), plots.raw_periods([tmp_path / Path(three[0]).name]), plots.sizes(tmp_path)]
-    if os.name != 'nt':
+    if sys.platform == 'linux':
         links = [f'/proc/self/fd/{n}' for n in os.listdir('/proc/self/fd')]
         in_use = Path('/proc/self/maps').read_text() + ' '.join(os.readlink(link) for link in links if os.path.exists(link))
         assert str(tmp_path) not in in_use
