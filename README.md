@@ -41,6 +41,14 @@ Use `uv tool` to install the pipeline as a globally available command:
 uv tool install "pipeline@git+https://github.com/8Nero/pipeline.git"
 ```
 
+With [viz](https://github.com/8Nero/viz), the page also shows the EEG and the spikes over time:
+
+```bash
+uv tool install "pipeline[viz]@git+https://github.com/8Nero/pipeline.git"
+```
+
+Then start `gui`. It asks for your folders and says whether this computer has a graphics card for Kilosort.
+
 To update to the latest version, while nothing runs or waits and the page is closed:
 
 ```bash
@@ -74,7 +82,18 @@ To look closer:
   <img alt="The same page while it plays: most dots are faint, and those of the units that fire at this moment are large and strong (made-up data)" src="docs/play_light.png">
 </picture>
 
-The first time, the page asks for three folders: where your recordings are, where the results go, and where to copy them. After that there is only one thing to do:
+**viz** opens beside the probes, if it is installed (see above), with the EEG, the good units and the ADC over time:
+
+- Click on a dot, and its spikes stand out in viz. Click on a unit in viz, and its dot is marked and its mean spike shows up.
+- While viz plays, the dots light up with it. Click on a recording to go to its start.
+- Click on the clock and then on **See it in viz** to go to the sync pulse that is farthest off.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/viz_dark.png">
+  <img alt="The probes, and beside them viz with the EEG and the units of each probe and the ADC over time (made-up data)" src="docs/viz_light.png">
+</picture>
+
+The first time, the page asks for three folders, one after the other: where your recordings are, where the results go, and where to copy them. It says how many recordings are in a folder, and how much space is free. Click on the folder at the bottom left to change them. After that there is only one thing to do:
 
 1. New recordings show up in the list by themselves. Those of one animal on one day are one session.
 2. Press **Sort**. It goes on when you close the page or its terminal, in the line of `runner`, see below.
@@ -87,6 +106,13 @@ Each probe has one large number, and two lines below it:
 | large number | the good units. While the recordings are joined or sorted, how far that is, and the probe fills from its tip |
 | Clock | how far the sync pulses still land from those of the ADC after `sync`. Click on it for more |
 | Server | whether the results are copied |
+
+Until everything is done, each probe has a row of squares, with a group for each step: sync, join, sort, align and copy. Those in the colour of the probe are done, the yellow one is now, and a red one has failed. The list has one row for the whole run.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/run_dark.png">
+  <img alt="A run: ProbeA is done, and ProbeB is at 37 percent of its sort. A row of squares above each probe shows the same (made-up data)" src="docs/run_light.png">
+</picture>
 
 If something fails, it is red and says why. **Continue** does again only what is missing.
 

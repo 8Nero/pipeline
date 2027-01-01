@@ -28,6 +28,13 @@ dev = [
     "cmap>=0.7.2",
 ]
 
+# The EEG and the spikes over time, beside the probes on the page
+viz = [
+    "viz @ git+https://github.com/8Nero/viz.git",
+    "uvicorn>=0.30",
+    "websockets>=13",
+]
+
 [dependency-groups]
 dev = ["pytest>=8", "pytest-xdist>=3.6", "playwright>=1.50"]
 
@@ -44,6 +51,9 @@ gui = "pipeline.gui:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true      # viz is only on GitHub
 
 [[tool.uv.index]]
 name = "pytorch-cu128"

@@ -196,8 +196,8 @@ def test_how_the_pulses_land(synced):
     pulses[moved, 0] += 300e-6
     after = results.spread(pulses, periods)
     assert after[0]['counts'] == before[0]['counts'] or after[0]['limit'] > 50
-    by, at = after[1]['worst']
-    assert by == pytest.approx(300, abs=50) and at == pytest.approx(pulses[moved, 1] - periods[1, 1])
+    by, at, of_all = after[1]['worst']
+    assert by == pytest.approx(300, abs=50) and at == pytest.approx(pulses[moved, 1] - periods[1, 1]) and of_all == pytest.approx(pulses[moved, 1])
 
 
 def test_how_fast_the_clock_runs():

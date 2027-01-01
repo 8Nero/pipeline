@@ -10,7 +10,7 @@ from playwright.sync_api import Error, expect, sync_playwright
 
 from conftest import write_config
 from pipeline import runner
-from pipeline.gui import server
+from pipeline.gui import server, when
 from pipeline.utils import load_config
 from test_page import opened, says      # noqa: F401, opened is a fixture
 
@@ -132,10 +132,24 @@ def test_from_the_first_folder_to_the_last_result(tmp_path, sessions, window):
         shutil.copytree(path, raw / name)
     server.home().mkdir(parents=True)
     tab = window(server.home())
+
+    # One folder after the other. The list shows at once what is in the first one
     expect(tab.get_by_role('heading', name='Where are your recordings?')).to_be_visible()
-    tab.get_by_label('Recordings').fill(str(raw))
-    tab.get_by_label('Results').fill(str(results))
+    tab.get_by_label('Folder', exact=True).fill(str(tmp_path))
     tab.keyboard.press('Tab')
+    button(tab, 'raw').click()
+    expect(tab.locator('.take')).to_contain_text('2 recordings, the latest from 2026-12-15')
+    button(tab, 'Use this folder').click()
+    expect(tab.get_by_role('heading', name='Where should the results go?')).to_be_visible()
+    expect(tab.get_by_role('navigation')).to_contain_text('m12_2026-12-15')
+    tab.get_by_label('Folder', exact=True).fill(str(results))
+    tab.keyboard.press('Tab')
+    button(tab, 'New folder').click()
+    tab.get_by_label('Name of the new folder').fill('sorted')
+    button(tab, 'Create').click()
+    expect(tab.get_by_label('Folder', exact=True)).to_have_value(str(results / 'sorted'))
+    button(tab, 'Use this folder').click()
+    button(tab, 'No copy').click()
     chips = tab.get_by_role('list', name='Recordings').get_by_role('listitem')
     expect(chips).to_have_count(2)
 
@@ -156,9 +170,20 @@ def test_from_the_first_folder_to_the_last_result(tmp_path, sessions, window):
     tab.get_by_role('region', name='ProbeB').get_by_role('button', name='Leave out').click()
     expect(tab.get_by_role('region', name='ProbeB')).to_contain_text('Left out')
     button(tab, 'Sort').click()
+    expect(tab.get_by_role('region', name='ProbeA').get_by_role('img', name='Sort: ')).to_be_visible()         # the squares
     expect(tab.get_by_role('region', name='ProbeA')).to_contain_text('2good units of 4')
     expect(button(tab, 'Open folder')).to_be_visible()
+    expect(tab.locator('.row')).to_have_count(0)
+    assert (results / 'sorted' / 'm12_2026-12-15').is_dir()
     assert load_config(config)['probe_filter'] == ['ProbeB'] and load_config(config)['session_paths'][1].endswith('13-40-00')
+
+
+def test_no_setup_with_sessions_of_your_own(finished, window, monkeypatch):
+    """Also if nobody has said where new recordings are."""
+    monkeypatch.setattr(server, 'folders', lambda: {'raw': '', 'local_output': '', 'remote_output': ''})
+    tab = window(finished)
+    expect(tab.get_by_role('region', name='ProbeA')).to_contain_text('good units')
+    expect(tab.get_by_role('heading', name='Set up the pipeline')).to_have_count(0)
 
 
 def test_a_question_needs_an_answer(finished, sessions, window):
@@ -239,3 +264,37 @@ def test_a_narrow_window(finished, window):
         tab.set_viewport_size({'width': width, 'height': 800})
         expect(tab.get_by_role('region', name='ProbeB').locator('.units circle')).to_have_count(4)
         assert tab.evaluate('document.documentElement.scrollWidth') <= width
+
+
+def test_viz_beside_the_probes(finished, window):
+    """The real viz, where it is installed and can draw: what you choose on one side shows on the other, and it ends with the page."""
+    pytest.importorskip('viz')
+    pytest.importorskip('uvicorn')
+    tab = window(finished)
+    button(tab, 'viz').click()
+    expect(tab.locator('iframe')).to_be_visible(timeout=90_000)
+    expect(tab.locator('.time .note')).to_have_count(0, timeout=90_000)
+    (process, _, _), = when.SHOWN.values()
+    figure = tab.frame_locator('iframe')
+    expect(figure.locator('canvas, img').first).to_be_visible()
+    told = []
+    tab.on('requestfinished', lambda asked: asked.url.endswith('/do') and told.append((asked.post_data_json, asked.response().status)))
+
+    good = server.look_at(finished / 'config.yaml', runner.line())
+    numbers = [one[4] for one in server.look.probe(good, 'ProbeA')['units'] if one[3]]
+    tab.get_by_role('region', name='ProbeA').get_by_role('group').focus()
+    tab.keyboard.press('ArrowUp')
+    expect(tab.locator('aside.unit')).to_be_visible()
+    tab.get_by_role('list', name='Recordings').get_by_role('listitem').nth(1).click()
+    for _ in range(100):
+        if len(told) >= 2:
+            break
+        tab.wait_for_timeout(100)
+    (said, one), (then, two) = told[:2]
+    assert said['unit'][0] == 'ProbeA units' and said['unit'][1] in numbers and one == two == 200
+    assert then['time'] > 0
+
+    button(tab, 'viz').click()
+    expect(tab.locator('iframe')).to_have_count(0)
+    when.close()
+    assert process.poll() is not None and not when.SHOWN

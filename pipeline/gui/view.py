@@ -52,6 +52,29 @@ def colour(probes: list[str], probe: str) -> str:
     return probe[-1] if re.fullmatch(r'Probe[A-D]', probe) else 'ABCD'[probes.index(probe):][:1]
 
 
+# ── How far it is ─────────────────────────────────────────────
+
+SQUARES = {'sync': 1, 'join': 4, 'sort': 12, 'align': 1, 'copy': 4}       # about how the time of a run is spread over its steps
+STATES = {'done': 'done', 'run': 'now', 'bad': 'failed', 'old': 'will be made again', 'wait': 'waits', 'todo': 'still to do'}
+
+def blocks(run: Run, probe: str) -> list[dict]:
+    """A row of squares for a probe or the ADC, in a group for each step. full: how many of them are done."""
+    found = []
+    for step, squares in SQUARES.items():
+        if (step, probe) in run.jobs:
+            job, is_now = run.jobs[step, probe], tone(run, step, probe)
+            part = 1 if is_now == 'done' else job.part or 0 if is_now == 'run' else 0
+            says = f'{100 * part:.0f} %' if is_now == 'run' and job.part is not None else STATES[is_now]
+            found.append({'step': step, 'squares': squares, 'full': int(part * squares), 'tone': is_now, 'title': f'{step.capitalize()}: {says}'})
+    return found
+
+def share(run: Run) -> float:
+    """How much of a run is done, from 0 to 1."""
+    rows = [one for probe in run.probes if probe not in run.off for one in blocks(run, probe)]
+    done = sum(one['squares'] if one['tone'] == 'done' else one['full'] for one in rows)
+    return done / max(sum(one['squares'] for one in rows), 1)
+
+
 # ── A probe ───────────────────────────────────────────────────
 
 def tone(run: Run, step: str, probe: str) -> str:
@@ -164,7 +187,7 @@ def line_of(run: Run) -> dict:
         says = '' if all(number for _, number in counts) and counts else 'done'
     else:
         tone, says = 'old', 'unfinished'
-    return {'name': run.name, 'tone': tone, 'says': says, 'counts': counts if tone == 'done' and not says else []}
+    return {'name': run.name, 'tone': tone, 'says': says, 'part': share(run) if run.stands == 'running' else None, 'counts': counts if tone == 'done' and not says else []}
 
 def bad_recording(run: Run):
     """A recording that is there but cannot be read. Not if the results were made from it, then it does not matter any more."""
@@ -233,6 +256,13 @@ def whole(run: Run, line: list[dict]) -> dict:
     probes = [probe_of(run, probe) for probe in run.probes if probe != ADC]
     for seen in probes:     # changes when the picture does
         seen['stamp'] = f'{run.jobs.get(("sort", seen["name"]), look.Job()).state} {look.stamp(*look.sort_files(run.config, seen["name"]))}'
-    return {'name': run.name, 'locked': run.locked, 'line': line_of(run), 'go': go(run, line), 'probes': probes, 'adc': adc_of(run), 'has_adc': ADC in run.probes,
+    line_says = line_of(run)
+    if line_says['tone'] not in ('done', 'new'):        # before, there is nothing to see, and after that the units are the better picture
+        for seen in probes:
+            seen['blocks'] = blocks(run, seen['name'])
+    timed = any(look.has_result(run, 'sync', one['name']) and (look.has_result(run, 'sort', one['name']) or look.has_result(run, 'join', one['name'])) for one in probes)
+    return {'name': run.name, 'locked': run.locked, 'timed': timed and not run.locked, 'line': line_says,
+            'adc_blocks': blocks(run, ADC) if line_says['tone'] not in ('done', 'new') and ADC in run.probes else [],
+            'go': go(run, line), 'probes': probes, 'adc': adc_of(run), 'has_adc': ADC in run.probes,
             'server': run.server, 'recordings': [{'path': one.path, 'name': one.name, 'missing': one.missing,
                                                   'long': duration(one.seconds / 60) if one.seconds else ''} for one in run.sessions]}

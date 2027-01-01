@@ -4,10 +4,12 @@ import {draw, h} from '/draw.js'
 import {again, pulses, waves} from '/plots.js'
 import {footprint, nearest, next, picture, places, rings} from '/probe.js'
 import * as replay from '/replay.js'
+import * as setup from '/setup.js'
 
 const my = {open: decodeURIComponent(location.hash.slice(1)), list: null, seen: null, probes: {}, space: [], log: null, sheet: null, asks: null, ripe: true,
   says: '', late: false, busy: '', trouble: '', adding: false, pointed: {}, size: [0, 0], turn: 0, following: null,
-  play: null, unit: null, clock: null, other: null}       // what moves or is looked at closely: see "A closer look"
+  play: null, unit: null, clock: null, other: null, time: null,       // what moves or is looked at closely: see "A closer look" and "Time"
+  first: null}        // whether the folders are chosen for the first time now
 const pictures = new Map(), areas = new Map()     // what was drawn already, and where the dots of each probe are
 
 // ── Asking ────────────────────────────────────────────────────
@@ -22,6 +24,10 @@ async function readList() {
   const turn = my.turn, {found, late} = await ask('sessions')
   if (turn !== my.turn || !found) return
   my.list = found
+  if (my.first === null) {
+    my.first = !(found.ready && found.folders.raw) && !found.sessions.some(one => one.tone !== 'new')
+    if (my.first) begin()
+  }
   my.slow = late
   if (!found.sessions.some(one => one.id === my.open) && !my.open.startsWith('line:')) {
     const first = found.sessions.find(one => one.tone === 'run') ?? found.sessions[0]
@@ -145,6 +151,7 @@ function open(id, same = false) {
   if (id === my.open && (my.seen || !id)) return
   Object.assign(my, {open: id, seen: same ? my.seen : null, asks: null, trouble: '', adding: false, late: false, space: [], log: null, play: null, unit: null, clock: null, other: null, turn: my.turn + 1})
   if (!same) my.sheet = null
+  my.time = null
   history.replaceState(null, '', id ? `#${encodeURIComponent(id)}` : '#')
   refresh()
   paint()
@@ -156,7 +163,7 @@ const sheet = (kind, probe) => () => {
   soon[3]()
   paint()
 }
-const close = () => { my.sheet = my.unit = null; paint() }
+const close = () => { my.sheet = my.unit = null; tell({unit: []}); paint() }
 
 // ── A closer look ─────────────────────────────────────────────
 // Play shows the session from its beginning to its end. A click on a dot opens its unit, a click on the clock how its pulses land, and
@@ -194,6 +201,59 @@ function roll() {
 
 const end = () => { my.play = null; paint() }
 
+// ── Time ──────────────────────────────────────────────────────
+// viz shows when, and stands beside the probes. It is a page of its own, from when.py, and both tell each other what you look at.
+
+const dark = matchMedia('(prefers-color-scheme: dark)')
+
+async function time() {
+  if (my.time) { my.time = my.play = null; return paint() }
+  const id = my.open, mine = my.time = {address: '', ready: false, later: []}
+  my.play = null
+  paint()
+  try {
+    const {address} = await wait('time', {of: id, theme: dark.matches ? 'dark' : 'light'})
+    if (my.time !== mine) return
+    mine.address = address
+    paint()
+    const data = Object.fromEntries(await Promise.all(my.seen.probes.filter(one => one.plays).map(async one => [one.name, await wait('replay', {of: id, probe: one.name})])))
+    if (my.time === mine && Object.keys(data).length) mine.replay = {...replay.start(data, my.seen.recordings.map(one => one.path)), on: false}
+  } catch (error) {
+    if (my.time !== mine) return
+    say(error.message)
+    if (!mine.address) my.time = null
+  }
+  paint()
+}
+
+// What viz should show: {unit: [plot, number]}, or nothing of it with [], and {time, span, sync}
+function tell(said) {
+  if (!my.time) return
+  if (!my.time.ready) return my.time.later.push(said)
+  document.querySelector('iframe').contentWindow.postMessage(said, my.time.address)
+}
+
+const SHANK = 10000         // as in when.py
+const plotted = (probe, unit) => tell({unit: [`${probe} units`, unit[6] * SHANK + unit[4]]})
+
+addEventListener('message', event => {
+  const mine = my.time, frame = document.querySelector('iframe')
+  if (!mine?.address || event.source !== frame?.contentWindow || event.origin !== new URL(mine.address).origin) return
+  const {ready, time, playing, selection} = event.data
+  if (ready) { mine.ready = true; mine.later.splice(0).forEach(tell); paint() }
+  if (playing != null) mine.playing = playing
+  if (mine.replay && (time != null || playing != null)) {      // while viz plays, the units light up here too
+    if (time != null) mine.replay.at = Math.max(0, Math.min(time, mine.replay.all * .9999))
+    my.play = mine.playing ? mine.replay : null
+    light()
+    paint()
+  }
+  const [plot, number] = selection ?? [], probe = plot?.match(/^(.*) units$/)?.[1]
+  const unit = probe && my.probes[`${my.open} ${probe}`]?.units?.find(one => one[6] * SHANK + one[4] === number)
+  if (unit && !(my.unit?.probe === probe && same(my.unit.unit, unit))) look(probe, unit)
+})
+dark.addEventListener('change', () => { if (my.time) { my.time = null; time() } })
+
 const figure = name => document.querySelector(`.probe[data-name="${CSS.escape(name)}"] .figure`)
 
 // The dots as they are at this moment of the replay, or as always
@@ -229,6 +289,7 @@ async function look(probe, unit) {
   if (!unit) return
   const mine = my.unit = {probe, unit, found: null}
   my.sheet = {kind: 'unit'}
+  plotted(probe, unit)
   paint()
   try { mine.found = await wait('unit', {of: my.open, probe, unit: unit[4], folder: unit[6]}) } catch (error) { mine.trouble = error.message }
   paint()
@@ -262,11 +323,12 @@ function compare(one) {
 const list = () => h('nav', {'aria-label': 'Sessions'},
   h('ol', {onkeydown: walk}, (my.list?.sessions ?? []).map(one => {
     const now = one.id === my.open && my.seen ? {...one, ...my.seen.line, ...(my.seen.fresh ? {tone: 'new', says: 'new'} : {})} : one
-    return h('li', {key: one.id}, h(`button.${now.tone}`, {onclick: () => { compare(); open(one.id) }, onpointerenter: event => event.pointerType === 'mouse' && compare(one), onpointerleave: () => compare(), 'aria-current': one.id === my.open ? 'true' : null, title: now.name},
+    return h('li', {key: one.id}, h(`button.${now.tone}`, {onclick: () => { compare(); if (my.list.ready) my.first = false; open(one.id) }, onpointerenter: event => event.pointerType === 'mouse' && compare(one), onpointerleave: () => compare(), 'aria-current': one.id === my.open && !my.first ? 'true' : null, title: now.name},
       h('span', {}, now.name),
-      now.counts.length ? h('b', {title: 'Good units of each probe'}, now.counts.map(([colour, count]) => h(`i.c${colour || 'none'}`, {}, count))) : h('small', {}, now.says)))
+      now.counts.length ? h('b', {title: 'Good units of each probe'}, now.counts.map(([colour, count]) => h(`i.c${colour || 'none'}`, {}, count))) : h('small', {}, now.says),
+      now.part != null && h('span.row', {'aria-hidden': 'true'}, squares(ROW, Math.floor(now.part * ROW), 'run'))))
   })),
-  my.list && (my.list.folders.raw || my.list.sessions.length > 0) && h('button.raw', {onclick: sheet('folders'), 'aria-expanded': String(my.sheet?.kind === 'folders')},
+  my.list && (my.list.folders.raw || my.list.sessions.length > 0) && !my.first && h('button.raw', {onclick: () => { setup.choose(shared); setup.learn(shared); sheet('folders')() }, 'aria-expanded': String(my.sheet?.kind === 'folders')},
     h('small', {}, my.list.away ? 'The recordings cannot be reached' : 'New recordings from'), h('span', {title: my.list.folders.raw}, my.list.folders.raw.split(/[\\/]/).filter(Boolean).slice(-2).join(' / ') || 'Choose a folder')))
 
 function walk(event) {
@@ -291,8 +353,9 @@ function top(seen) {
         !my.busy && my.space.map(words => h('small.bad', {}, words))),
       verb && h(`button.main${verb === 'open' ? '.calm' : ''}`, {disabled: Boolean(my.busy), onclick: () => act(verb, {}, {busy: GO[verb], needs: verb === 'start'})}, words)),
     recordings(seen),
-    h('div.more', {}, my.play && h('button', {key: 'end', onclick: end}, 'End'),
-      seen.probes.some(one => one.plays) && h('button', {key: 'play', disabled: Boolean(my.busy), title: 'See the units fire, from the beginning to the end', onclick: play}, my.play?.on ? 'Pause' : my.play ? 'Go on' : 'Play'),
+    h('div.more', {}, seen.timed && h('button', {key: 'time', title: 'The EEG and the spikes over time, in viz', onclick: time, 'aria-expanded': String(Boolean(my.time))}, 'viz'),
+      my.play && !my.time && h('button', {key: 'end', onclick: end}, 'End'),
+      !my.time && seen.probes.some(one => one.plays) && h('button', {key: 'play', disabled: Boolean(my.busy), title: 'See the units fire, from the beginning to the end', onclick: play}, my.play?.on ? 'Pause' : my.play ? 'Go on' : 'Play'),
       h('button', {onclick: my.sheet?.kind === 'log' ? close : sheet('log'), 'aria-expanded': String(my.sheet?.kind === 'log')}, 'Log'),
       h('button', {onclick: sheet('settings'), 'aria-expanded': String(my.sheet?.kind === 'settings')}, 'Settings')))
 }
@@ -315,8 +378,9 @@ function recordings(seen) {
     if (to >= 0 && to < own.length) act('recording', {recording: one.path, to})
     else if (event.key === 'Delete' && own.length > 1) act('recording', {recording: one.path})
   }
+  const there = i => my.time ? tell({time: my.time.replay.long.slice(0, i).reduce((a, b) => a + b, 0)}) : (replay.jump(my.play, i), light(), paint())
   return h('ol.recordings', {'aria-label': 'Recordings'}, own.map((one, i) => h(`li${one.missing ? '.bad' : ''}${i === playing ? '.playing' : ''}`, {
-    key: one.path, title: one.missing || one.path, onclick: my.play ? () => { replay.jump(my.play, i); light(); paint() } : null, draggable: can && own.length > 1 ? 'true' : null, tabindex: can && own.length > 1 ? 0 : null, onkeydown: can ? keys(one, i) : null,
+    key: one.path, title: one.missing || one.path, onclick: my.play || my.time?.replay ? () => there(i) : null, draggable: can && own.length > 1 ? 'true' : null, tabindex: can && own.length > 1 ? 0 : null, onkeydown: can ? keys(one, i) : null,
     ondragstart: event => event.dataTransfer.setData('text/plain', one.path), ondragover: event => can && event.preventDefault(),
     ondrop: event => { event.preventDefault(); const path = event.dataTransfer.getData('text/plain'); if (own.some(o => o.path === path) && path !== one.path) act('recording', {recording: path, to: i}) }},
     one.name, h('small', {}, i === playing ? `${span(at)} of ${one.long}` : one.long), can && own.length > 1 && h('button.x', {'aria-label': `Leave out ${one.name}`, title: 'Leave out', tabindex: -1, onclick: () => act('recording', {recording: one.path})}))),
@@ -325,6 +389,16 @@ function recordings(seen) {
       my.adding && h('div.menu', {}, loose.filter(one => !own.some(o => o.path === one.path)).map(one =>
         h('button', {key: one.path, disabled: Boolean(one.missing), title: one.missing || one.path, onclick: () => { my.adding = false; act('recording', {recording: one.path, to: 'time'}) }}, one.name)))))
 }
+
+// ── How far it is ─────────────────────────────────────────────
+// A row of squares for each probe, a group for each step: those in the colour of the probe are done, the yellow one is now.
+
+const ROW = 24         // squares of a run in the list
+
+const squares = (all, full, tone) => Array.from({length: all}, (_, i) => h(`i${tone === 'done' || i < full ? '.full' : tone === 'run' && i === full ? '.on' : tone === 'bad' && i === full ? '.wrong' : ''}`))
+
+const blocks = groups => groups?.length > 0 && h('div.row', {role: 'img', 'aria-label': groups.map(one => one.title).join(', ')},
+  groups.map(one => h('span', {key: one.step, title: one.title, style: `flex:0 1 ${one.squares * 14 - 2}px`}, squares(one.squares, one.full, one.tone))))
 
 // ── The probes ────────────────────────────────────────────────
 
@@ -364,6 +438,7 @@ function probe(one, seen, size, largest) {
       !seen.locked && h('button', {onclick: () => act('probe', {probe: one.name, on: one.off})}, one.off ? 'Take along' : 'Leave out')),
     h(`p.found.${one.tone}`, {}, one.big && h('strong', {}, one.big),
       words),
+    h('div.blocks', {}, blocks(one.blocks)),
     h('div.figure', {onpointermove: point, onpointerleave: point, class: `${found?.new ? 'new' : ''} ${unit ? 'at' : ''}`.trim(), onclick: () => look(one.name, my.pointed[one.name]?.unit),
       onkeydown: keys, tabindex: found?.units?.length ? 0 : null, role: found?.units?.length ? 'group' : null, 'aria-label': found?.units?.length ? `Units of ${one.label}. Arrow up and down go through the good ones` : null}, drawn),
     h('dl', {}, one.rows.map(row => h(`div.${row.tone}`, {key: row.what, title: row.title}, h('dt', {}, row.what), h('dd', {}, row.opens ? h('button', {onclick: clock(one.name), 'aria-expanded': String(my.sheet?.kind === 'clock' && my.sheet.probe === one.name)}, row.says) : row.says, row.why && h('small', {}, row.why))))),
@@ -382,34 +457,38 @@ function dotSize(all, size) {
 
 function stage() {
   const {seen} = my
+  if (my.list && (my.first || !my.open)) return welcome()
   if (my.trouble) return h('article', {key: 'stage'}, h('div.empty', {}, h('h1', {}, my.list?.sessions.find(one => one.id === my.open)?.name), h('p.bad', {}, my.trouble)))
-  if (!my.open && my.list) return welcome()
   if (!seen) return h('article', {key: 'stage'}, h('div.empty', {}, h('p', {}, my.late ? 'Waiting for the server …' : 'Reading …')))
   const many = Math.max(seen.probes.length, 1), {size} = my
   const largest = dotSize(seen.probes.map(one => my.probes[`${my.open} ${one.name}`]).filter(found => found?.units), size)
   return h('article', {key: 'stage'}, top(seen),
-    h('div.probes', {style: `--many:${many}`}, seen.probes.map(one => probe(one, seen, size, largest))),
-    seen.adc && h(`p.adc.${seen.adc.tone}`, {}, h('b', {}, 'ADC'), seen.adc.says, seen.adc.why && h('small', {}, seen.adc.why),
-      seen.adc.tone === 'bad' && h('button', {onclick: sheet('log', 'OneBox-ADC')}, 'Show the log')))
+    h('div.both', {class: my.time ? 'timed' : ''}, h('div.probes', {style: `--many:${many}`}, seen.probes.map(one => probe(one, seen, size, largest))),
+      my.time && h('div.time', {key: 'time'}, !my.time.ready && h('p.note', {key: 'wait'}, 'Starting viz …'), my.time.address && h('iframe', {key: my.time.address, src: my.time.address, title: 'viz: the session over time'}))),
+    (seen.adc || seen.adc_blocks.length > 0) && h(`div.adc.${seen.adc?.tone ?? ''}`, {key: 'adc'}, h('b', {}, 'ADC'), blocks(seen.adc_blocks),
+      seen.adc && h('span', {}, seen.adc.says, seen.adc.why && h('small', {}, seen.adc.why), seen.adc.tone === 'bad' && h('button', {onclick: sheet('log', 'OneBox-ADC')}, 'Show the log'))))
 }
 
 // The first time there is nothing to show, so it asks for the three folders
-const welcome = () => h('article', {key: 'welcome'}, h('div.empty', {},
-  my.list.ready && my.list.folders.raw ? [h('h1', {}, 'No new recordings'), h('p', {}, my.list.away || `A recording shows up here as soon as it is in ${my.list.folders.raw}`)]
-    : [h('h1', {}, 'Where are your recordings?'), folders()]))
+const shared = {wait, act, paint, say}
+
+function begin() {
+  const {raw, local_output: results} = my.list.folders, next = !raw ? 'raw' : !results ? 'local_output' : 'remote_output'
+  setup.choose(shared, next, next, my.list.folders[next])
+  setup.learn(shared)
+}
+
+const welcome = () => h('article', {key: 'welcome'}, my.first ? h('div.empty.first', {key: 'first'}, h('h1', {}, 'Set up the pipeline'), setup.folders(shared, my.list.folders, {first: true, done: () => { my.first = false }}))
+  : h('div.empty', {key: 'none'}, h('h1', {}, 'No new recordings'), h('p', {}, my.list.away || `A recording shows up here as soon as it is in ${my.list.folders.raw}`)))
 
 // ── The sheet on the right: a log or settings ─────────────────
 
-const folder = (label, title, value, set, more) => h('label', {key: label}, label, h('span.folder', {},
-  h('input', {value, placeholder: more, spellcheck: 'false', onchange: event => set(event.target.value.trim())}),
-  h('button', {type: 'button', onclick: () => act('browse', {title, start: value || ''}, {then: answer => answer.folder && set(answer.folder)})}, 'Browse')))
-
-const folders = () => {
-  const said = my.list.folders, set = name => value => act('folders', {[name]: value})
-  return h('form', {onsubmit: event => event.preventDefault()},
-    folder('Recordings', 'Folder with the recordings', said.raw, set('raw'), 'the folder where Open Ephys saves'),
-    folder('Results', 'Folder for the results', said.local_output, set('local_output'), 'a folder on this computer'),
-    folder('Copy to', 'Folder for the copies', said.remote_output, set('remote_output'), 'nowhere'))
+function folder(label, name, value, set, more) {
+  const key = `${my.open} ${name}`, opened = setup.chooses(key)
+  return h('div', {key: name}, h('label', {}, label, h('span.folder', {},
+    h('input', {value, placeholder: more, spellcheck: 'false', onchange: event => set(event.target.value.trim())}),
+    h('button', {type: 'button', 'aria-expanded': String(opened), onclick: () => opened ? setup.choose(shared) : setup.choose(shared, key, name, value)}, 'Browse'))),
+    opened && setup.picker(shared, name, at => { setup.choose(shared); set(at) }))
 }
 
 const choice = (label, options, now, set, locked) => h('div.choice', {role: 'group', 'aria-label': label}, h('span', {}, label), h('span', {}, options.map(([value, words]) =>
@@ -420,8 +499,8 @@ function settings() {
   return [locked && h('p.note', {}, 'Nothing can be changed while it is in the line.'), h('form', {onsubmit: event => event.preventDefault(), inert: locked, key: seen.id},
     h('label', {key: 'name'}, 'Name', h('input', {value: said.run_name, disabled: said.keeps_name, title: said.keeps_name ? 'The results are in a folder with this name' : null, spellcheck: 'false',
       onchange: event => set('run_name')(event.target.value.trim())})),
-    folder('Results', 'Folder for the results', said.local_output, set('local_output')),
-    folder('Copy to', 'Folder for the copy', said.remote_output, set('remote_output'), 'nowhere'),
+    folder('Results', 'local_output', said.local_output, set('local_output')),
+    folder('Copy to', 'remote_output', said.remote_output, set('remote_output'), 'nowhere'),
     said.remote_output && choice('Joined recordings', [[true, 'Copy'], [false, 'Keep here']], said.copy_joined, set('copy_joined')),
     said.remote_output && choice('Files that are there', [['newer', 'Update'], ['skip-all', 'Keep'], ['all', 'Overwrite']], said.copy_mode, set('copy_mode')),
     choice('Shanks', [[false, 'Sort together'], [true, 'Sort each']], said.per_shank, set('per_shank')),
@@ -452,12 +531,16 @@ function unitSheet() {
 }
 
 function clockSheet() {
-  const found = my.clock
+  const found = my.clock, {seen} = my
   if (!found) return h('p.note', {}, 'Reading the pulses …')
   if (found.trouble) return h('p.bad', {}, found.trouble)
   return [found.recordings.map((one, i) => h('section', {key: i}, h('h3', {}, one.name), one.pulses ? pulses(one) : null, one.outside[0] + one.outside[1] > 0 && h('p.bad', {}, `${one.outside[0] + one.outside[1]} land farther away`),
-    facts([['Pulses', one.pulses.toLocaleString('en')], one.worst && ['Worst', `${Math.abs(one.worst[0]) >= 1000 ? `${(Math.abs(one.worst[0]) / 1000).toFixed(1)} ms` : `${Math.round(Math.abs(one.worst[0]))} µs`} ${one.worst[0] < 0 ? 'early' : 'late'}, at ${span(one.worst[1])}`, 'You can go there in viz'],
-      one.gains !== null && ['Probe clock', `${Math.abs(one.gains) < .05 ? 'as fast as the ADC' : `${Math.abs(one.gains).toFixed(1)} ms per hour ${one.gains > 0 ? 'fast' : 'slow'}`}`, 'Before the correction']].filter(Boolean)))),
+    facts([['Pulses', one.pulses.toLocaleString('en')], one.worst && ['Worst', `${Math.abs(one.worst[0]) >= 1000 ? `${(Math.abs(one.worst[0]) / 1000).toFixed(1)} ms` : `${Math.round(Math.abs(one.worst[0]))} µs`} ${one.worst[0] < 0 ? 'early' : 'late'}, at ${span(one.worst[1])}`, 'Since the start of this recording'],
+      one.gains !== null && ['Probe clock', `${Math.abs(one.gains) < .05 ? 'as fast as the ADC' : `${Math.abs(one.gains).toFixed(1)} ms per hour ${one.gains > 0 ? 'fast' : 'slow'}`}`, 'Before the correction']].filter(Boolean)), one.worst && seen.timed && h('button.quiet', {onclick: async () => {
+      const go = {time: one.worst[2], span: .5, sync: my.sheet.probe}
+      if (!my.time) time()
+      tell(go)
+    }}, 'See it in viz'))),
     found.plot && h('a', {href: `/drift.png?${new URLSearchParams({of: my.open, probe: my.sheet.probe})}`, target: '_blank'}, 'Drift over time')]
 }
 
@@ -466,7 +549,7 @@ function side() {
   if (!now || now.kind !== 'folders' && !seen) return null
   const label = name => seen?.probes.find(one => one.name === name)
   const [title, body, colour] = {unit: () => [`Unit ${my.unit.unit[4]}, ${my.unit.unit[3] ? 'good' : 'not good'}`, unitSheet(), label(my.unit.probe)?.colour], clock: () => [`Clock of ${label(now.probe)?.label}`, clockSheet(), label(now.probe)?.colour],
-    log: () => ['Log', logs()], settings: () => ['Settings', settings()], folders: () => ['Folders for new sessions', folders()]}[now.kind]()
+    log: () => ['Log', logs()], settings: () => ['Settings', settings()], folders: () => ['Folders for new sessions', setup.folders(shared, my.list.folders)]}[now.kind]()
   return h(`aside.${now.kind}.c${colour || 'none'}`, {key: now.kind, 'aria-label': title}, h('header', {}, h('h2', {}, title), h('button.x', {'aria-label': 'Close', title: 'Close', onclick: close})), body)
 }
 
@@ -485,6 +568,7 @@ function paintNow() {
   const now = document.querySelector('.lines')
   if (now && now !== old && my.sheet.probe) (now.querySelector('.bad') ?? now.lastElementChild).scrollIntoView({block: 'center'})      // what went wrong
   else if (now && (end || now !== old)) now.scrollTop = now.scrollHeight
+  if (my.time && my.seen && !my.seen.timed) my.time = my.play = null       // it is being sorted again
   light()
   cover()
   document.title = my.seen ? `${my.seen.name}` : 'Pipeline'
@@ -503,14 +587,15 @@ function measure() {
 
 addEventListener('keydown', event => {
   const typing = event.target.closest?.('input,button,a')
-  if (event.key === ' ' && !typing && (my.play || my.seen?.probes.some(one => one.plays)) && !my.busy) { event.preventDefault(); return play() }
-  if (my.play && !typing && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+  if (event.key === ' ' && !typing && !my.time && (my.play || my.seen?.probes.some(one => one.plays)) && !my.busy) { event.preventDefault(); return play() }
+  if (my.play && !my.time && !typing && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
     my.play.at = Math.max(0, Math.min(my.play.all * .999, my.play.at + my.play.all * (event.key === 'ArrowLeft' ? -.02 : .02)))
     return paint()
   }
   if (event.key !== 'Escape') return
   if (my.asks || my.adding) Object.assign(my, {asks: null, adding: false})
-  else if (my.sheet) my.sheet = my.unit = null
+  else if (my.sheet) return close()
+  else if (my.time) return time()
   else my.play = null
   paint()
 })

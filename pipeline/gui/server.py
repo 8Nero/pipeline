@@ -29,7 +29,7 @@ from loguru import logger
 
 from .. import runner
 from ..utils import read_record, setup_logger, write_record
-from . import configs, look, progress, view
+from . import configs, look, progress, setup, view, when
 
 HERE = Path(__file__).parent
 FULL = 30           # seconds until everything is compared again, also if no status file has changed
@@ -253,6 +253,20 @@ def drift_plot(run: look.Run, probe: str) -> Path:
         raise LookupError(f"There is no {probe}")
     return look.where(probe, run.config)['local_output'] / probe / 'sync_drift.png'
 
+def time_view(of: str, theme: str) -> dict:
+    """Where viz shows this session. It takes some seconds until it is there."""
+    return {'address': when.show(path_of(of), 'light' if theme == 'light' else 'dark')}
+
+def places(at: str, name: str) -> dict:
+    return setup.places(at, name)
+
+def chosen() -> dict:
+    """What is to say about each folder for new sessions."""
+    return {name: setup.fact(name, Path(folder)) for name, folder in folders().items() if folder}
+
+def computer() -> dict:
+    return setup.computer()
+
 def space(of: str) -> list[str]:
     return view.space(look_at(path_of(of), runner.line()))
 
@@ -419,51 +433,22 @@ def open_folder(path: Path) -> None:
     else:
         subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(place)], stderr=subprocess.DEVNULL)
 
-def pick_folder(title: str, start: str) -> str:
-    """Let the person choose a folder in a window of the system. A browser never tells where a folder is, but the page is always on
-    the same computer. In a program of its own, because such a window has to be in the main thread. Nothing if they cancel."""
-    start = next((str(place) for place in (Path(start), *Path(start).parents) if place.is_absolute() and place.is_dir()), str(Path.home()))
-    command = ['osascript', '-e', PICK_MAC] if sys.platform == 'darwin' else [sys.executable, '-c', PICK]
-    done = subprocess.run([*command, title, start], capture_output=True, stdin=subprocess.DEVNULL, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
-    if done.returncode:
-        logger.debug(done.stderr.decode('utf-8', 'replace'))
-        raise RuntimeError("The window to choose a folder does not open here. Type or paste the folder instead")
-    found = done.stdout.decode('utf-8').strip('\r\n')
-    return str(Path(found)) if found else ''
-
-PICK = """
-import sys, tkinter
-from tkinter import filedialog
-root = tkinter.Tk()
-root.withdraw()
-root.attributes('-topmost', True)       # or it would open behind the browser
-print(filedialog.askdirectory(parent=root, title=sys.argv[1], initialdir=sys.argv[2], mustexist=True) or '')
-"""
-PICK_MAC = """
-on run argv
-    activate
-    try
-        return POSIX path of (choose folder with prompt (item 1 of argv) default location (POSIX file (item 2 of argv)))
-    on error number -128
-        return ""
-    end try
-end run
-"""
-
 CHANGES = {'set': set_one, 'recording': take, 'probe': switch, 'start': start, 'again': sort_again, 'both': keep_both, 'remove': remove}
 
 def do(verb: str, of: str = '', **said) -> dict:
     """One click. of: the session that it is about. Returns {'id': ...} if the session has another name now, and {'question': ...} if it needs a word from you first."""
     if verb == 'folders':
         set_folders(**said)
-    elif verb == 'browse':
-        return {'folder': pick_folder(said['title'], said['start'])}
+    elif verb == 'make':
+        return {'folder': setup.make(**said)}
     elif verb == 'open':
         open_folder(path_of(of))
     elif verb == 'stop':        # does not wait for anything
         stop(path_of(of))
     elif verb in CHANGES:
         path = settle(of)
+        if verb != 'set':
+            when.close(path)        # Windows cannot replace a file that viz has open
         with lock_of(path):
             try:
                 found = CHANGES[verb](path, **said) or {}
@@ -485,10 +470,10 @@ def in_words(exc: BaseException) -> str:
 
 # ── The server ────────────────────────────────────────────────
 
-ASK = {'sessions': sessions, 'session': session, 'probe': probe, 'replay': replay, 'unit': unit, 'clock': clock, 'space': space, 'log': log}
+ASK = {'sessions': sessions, 'session': session, 'probe': probe, 'replay': replay, 'unit': unit, 'clock': clock, 'time': time_view, 'places': places, 'chosen': chosen, 'computer': computer, 'space': space, 'log': log}
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2',
          '.svg': 'image/svg+xml'}
-FILES = {'/': 'page.html'} | {f'/{name}': name for name in ('page.js', 'draw.js', 'probe.js', 'plots.js', 'replay.js', 'style.css', 'archivo.woff2', 'icon.svg')}
+FILES = {'/': 'page.html'} | {f'/{name}': name for name in ('page.js', 'draw.js', 'probe.js', 'plots.js', 'replay.js', 'setup.js', 'style.css', 'archivo.woff2', 'icon.svg')}
 
 class Answer(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'       # keeps the connection, so a question every second costs nothing
@@ -506,7 +491,7 @@ class Answer(BaseHTTPRequestHandler):
     def send(self, status: int, kind: str, body: bytes) -> None:
         self.send_response(status)
         for name, value in {'Content-Type': kind, 'Content-Length': len(body), 'Cache-Control': 'no-cache', 'X-Frame-Options': 'DENY',
-                            'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'self'"}.items():
+                            'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'self'; frame-src http://127.0.0.1:*"}.items():
             self.send_header(name, str(value))
         self.end_headers()
         with suppress(ConnectionError):     # the page was closed meanwhile
@@ -517,7 +502,7 @@ class Answer(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         where = urlsplit(self.path)
-        what, said = where.path[1:], {key: values[0] for key, values in parse_qs(where.query).items()}
+        what, said = where.path[1:], {key: values[0] for key, values in parse_qs(where.query, keep_blank_values=True).items()}
         if not self.allowed():
             return self.tell(403, {'error': 'Only this computer'})
         if where.path in FILES:
@@ -620,5 +605,6 @@ def main():
     with suppress(KeyboardInterrupt):
         while not running:
             time.sleep(3600)
+    when.close()
     logger.remove()     # its queue has semaphores, and macOS warns about them if they are still there
     os._exit(0)         # at once, or it would wait for a thread that waits for the server

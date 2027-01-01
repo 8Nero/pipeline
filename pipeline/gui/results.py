@@ -47,7 +47,8 @@ def spread(sync_map: np.ndarray, periods: np.ndarray, columns: int = 41) -> list
     """How the pulses of each recording land, for a picture without time.
         pulses      how many were compared
         gains       milliseconds that the clock of the probe gains on the ADC in an hour. None if the recording is too short to tell
-        worst       [µs, seconds since the start of the recording] of the one that is farthest off. None without pulses
+        worst       [µs, seconds since the start of the recording, seconds since the start of all] of the one that is farthest off. None
+                    without pulses
         limit       µs at the edge of the picture, the same for all recordings
         counts      pulses in each column from -limit to limit
         outside     [before, after] the picture"""
@@ -61,7 +62,7 @@ def spread(sync_map: np.ndarray, periods: np.ndarray, columns: int = 41) -> list
         ours, adc = np.ptp(pulses, axis=0) if len(pulses) else (0, 0)
         found.append({'pulses': len(piece), 'gains': float((ours / adc - 1) * 3.6e6) if adc >= 300 else None,       # a pulse is only known to a sample
                       'limit': limit,
-                      'worst': None if far is None else [float(far[1]), float(far[0] - start)],
+                      'worst': None if far is None else [float(far[1]), float(far[0] - start), float(far[0])],
                       'counts': np.histogram(by, columns, (-limit, limit))[0].tolist(), 'outside': [int((by < -limit).sum()), int((by > limit).sum())]})
     return found
 
@@ -121,7 +122,7 @@ def rate_of(folder: Path) -> float:
     """Samples per second of a sort."""
     return float(re.search(r'sample_rate\s*=\s*([\d.]+)', (folder / 'params.py').read_text(encoding='utf-8'))[1])
 
-def replay(results: list[Path], lengths: list[int], bins: int = 400) -> dict:
+def replay(results: list[Path], lengths: list[int], bins: int | None = None) -> dict:
     """How much every unit fires from the beginning to the end, and how the tissue moves. lengths: samples of the probe in each recording.
         seconds     how long each recording is
         bins        pieces of each recording, all about as long
@@ -131,6 +132,7 @@ def replay(results: list[Path], lengths: list[int], bins: int = 400) -> dict:
                     the base of the probe"""
     there = [folder for folder in results if (folder / 'spike_clusters.npy').exists()]      # a shank can be without a sort
     fs, lengths = rate_of(there[0]), np.asarray(lengths, float)
+    bins = bins or int(np.clip(lengths.sum() / fs, 400, 3000))      # one for each second, if they are not too many
     parts = np.maximum(np.rint(bins * lengths / lengths.sum()), 1).astype(int)
     starts, first = np.cumsum([0, *lengths[:-1]]), np.cumsum([0, *parts[:-1]])
     rates, moves = {}, []

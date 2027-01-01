@@ -19,7 +19,7 @@ import yaml
 from conftest import write_config
 from fake_session import write_session
 from pipeline import runner
-from pipeline.gui import server, view
+from pipeline.gui import look, server, setup, view, when
 from pipeline.utils import load_config, write_record
 
 pytestmark = pytest.mark.usefixtures('own_line')
@@ -237,6 +237,69 @@ def test_change_a_session(tmp_path, sessions, opened):
     assert page.seen()['settings']['remote_output'] == '' and 'Server' not in page.probe('ProbeA')
     assert 'There is no setting' in page.click('set', name='overwrite', value=True)['error']
     assert config.read_text(encoding='utf-8').startswith('# mine\n')
+
+
+def test_choosing_a_folder(tmp_path, sessions, opened):
+    raw = tmp_path / 'raw'
+    for path, name in zip(sessions, ('m12_2026-12-15_10-12-00', 'm12_2026-12-16_13-40-00')):
+        shutil.copytree(path, raw / 'm12' / name)
+    (raw / 'm13').mkdir()
+    (raw / '.hidden').mkdir()
+    page = opened(tmp_path)
+    begin = page.ask('places', at='', name='raw')
+    assert begin['inside'][0] == {'name': 'Home', 'path': str(Path.home())} and begin['up'] is None and not begin['good']
+    assert 'There is no folder' in page.ask('places', at=str(tmp_path / 'nowhere'), name='raw')['says']
+    assert 'whole path' in page.ask('places', at='raw', name='raw')['says']
+
+    above = page.ask('places', at=str(raw), name='raw')         # the recordings of each animal can be in a folder of their own
+    assert [one['name'] for one in above['inside']] == ['m12', 'm13'] and above['up'] == str(tmp_path) and above['recordings'] == []
+    assert above['good'] and above['says'] == '2 recordings, the latest from 2026-12-16'
+    inside = page.ask('places', at=str(raw / 'm12'), name='raw')
+    assert inside['recordings'] == ['m12_2026-12-16_13-40-00', 'm12_2026-12-15_10-12-00'] and inside['inside'] == []
+    assert 'No recordings' in page.ask('places', at=str(raw / 'm13'), name='raw')['says']
+    assert page.ask('places', at=str(raw), name='local_output')['says'].endswith('B free')
+
+    assert page.click('make', at=str(raw), name=' sorted ') == {'folder': str(raw / 'sorted')} and (raw / 'sorted').is_dir()
+    for name, why in (('sorted', 'already'), ('', 'needs a name'), ('a/b', 'cannot have /'), ('..', 'needs a name')):
+        assert why in page.click('make', at=str(raw), name=name)['error']
+    page.click('folders', raw=str(raw), local_output=str(raw / 'sorted'))
+    said = page.ask('chosen')
+    assert said['raw'].startswith('2 recordings') and said['local_output'].endswith('free') and 'remote_output' not in said
+
+
+def test_whether_this_computer_can_sort(monkeypatch):
+    for asks, good, says in (("print('{\"card\": \"RTX 4090\", \"memory\": 25757220864, \"kilosort\": \"4.1.7\"}')", True, 'Kilosort 4.1.7 sorts on the RTX 4090 with 24 GB'),
+                             ("print('{\"card\": \"\", \"memory\": 0, \"kilosort\": \"4.1.7\"}')", False, 'no graphics card'),
+                             ("import nothing_like_this", False, "No module named 'nothing_like_this'")):
+        monkeypatch.setattr(setup, 'ASKS', asks)
+        monkeypatch.setattr(setup, 'KNOWN', {})
+        said = setup.computer()
+        assert said['good'] == good and says in said['says']
+
+
+def test_a_square_for_every_piece_of_a_run(finished, opened):
+    """They are only there as long as something is to do."""
+    page = opened(finished)
+    assert page.seen()['adc_blocks'] == [] and 'blocks' not in page.seen()['probes'][0]
+    shutil.rmtree(finished / 'local' / 'test' / 'ProbeB' / 'kilosort')
+    (finished / 'local' / 'test' / 'ProbeB' / 'adc_spike_times.npy').unlink()
+    shutil.rmtree(finished / 'remote')
+    server.RUNS.clear()
+    rows = {one['name']: {block['step']: (block['tone'], block['full'] / block['squares']) for block in one['blocks']} for one in page.seen()['probes']}
+    assert list(rows['ProbeA']) == ['sync', 'join', 'sort', 'align', 'copy'] and rows['ProbeA']['sort'] == ('done', 1)
+    assert rows['ProbeB']['join'] == ('done', 1) and rows['ProbeB']['sort'][1] == 0 and rows['ProbeB']['sort'][0] != 'done'
+    assert [block['step'] for block in page.seen()['adc_blocks']] == ['sync', 'join', 'copy']
+
+    run = view.Run(finished / 'config.yaml', {}, 'Test', stands='running', probes=['ProbeA'],
+                   jobs={('sync', 'ProbeA'): look.Job('done'), ('sort', 'ProbeA'): look.Job('running', part=.5)})
+    assert [(one['full'], one['title']) for one in view.blocks(run, 'ProbeA')] == [(1, 'Sync: done'), (6, 'Sort: 50 %')] and view.share(run) == 7 / 13
+
+
+def test_without_viz(finished, opened, monkeypatch):
+    page = opened(finished)
+    assert page.seen()['timed']
+    monkeypatch.setattr(when, 'find_spec', lambda name: None)
+    assert 'pipeline[viz]' in json.loads(page.send('GET', '/time?of=config.yaml&theme=dark')[1])['error']
 
 
 def test_new_recordings_are_a_session_as_soon_as_you_start(tmp_path, sessions, opened):

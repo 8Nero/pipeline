@@ -59,6 +59,8 @@ nav li i{font-style:normal;color:var(--c)}
 nav li .bad{color:inherit}
 nav li .run small::before{content:"";display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--now);box-shadow:0 0 0 1px light-dark(#171717,transparent)}
 nav li .run small{color:var(--bright)}
+nav li button:has(.row){flex-wrap:wrap}
+nav .row{flex-basis:100%;margin:2px 0 4px;--c:var(--hint)}
 nav .raw{flex-direction:column;align-items:stretch;gap:0;padding:12px 20px 16px;border-radius:0}
 nav .raw span{overflow:hidden;text-overflow:ellipsis}
 
@@ -99,7 +101,7 @@ aside .x{opacity:1}
 
 /* ---------- the probes: the one thing to look at ---------- */
 /* the rows go through all probes, so the same thing is at the same height */
-.probes{flex:1;display:grid;grid-template:auto auto minmax(180px,1fr) repeat(3,auto)/repeat(var(--many),minmax(0,620px));column-gap:40px;min-height:0;margin-top:20px}
+.probes{flex:1;display:grid;grid-template:auto auto auto minmax(180px,1fr) repeat(3,auto)/repeat(var(--many),minmax(0,620px));column-gap:40px;min-height:0;min-width:0}
 .probe{display:grid;grid-row:1/-1;grid-template-rows:subgrid;min-width:0}
 .probe header{display:flex;align-items:baseline;gap:12px}
 .probe h2{color:var(--c)}
@@ -126,10 +128,31 @@ aside .x{opacity:1}
 .why{font-size:12px;line-height:16px;color:var(--hint);margin-top:4px;max-width:60ch}
 .why.bad{color:var(--error)}
 .probe footer{display:flex;gap:16px;min-height:20px;margin-top:6px}
-.adc{margin-top:12px;color:var(--text)}
-.adc b{font-weight:600;color:var(--hint);display:inline-block;width:84px}
+.adc{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin-top:12px;color:var(--text);--c:var(--hint)}
+.adc b{flex:none;font-weight:600;color:var(--hint);width:72px}
+.adc .row{flex:0 1 200px}
 .adc small{margin-left:8px}
 .adc button{margin-left:8px}
+
+.both{flex:1;display:flex;gap:40px;min-height:0;margin-top:20px}
+.both>.probes{flex:1}
+.both.timed{gap:28px}
+.both.timed>.probes{flex:0 1 max(calc(var(--many)*150px),32%);column-gap:16px;min-width:calc(var(--many)*105px)}
+.timed :is(.found span,dl,.notes,footer,header button){display:none}
+.time{flex:1;position:relative;min-width:0;display:grid}
+.time iframe{width:100%;height:100%;border:0;grid-area:1/1;background:var(--surface)}
+.time .note{grid-area:1/1;margin:auto;z-index:1}
+
+/* how far it is */
+.row{display:flex;gap:8px;max-width:330px}
+.row span{display:flex;gap:2px;min-width:0}
+nav .row{gap:2px;max-width:none}
+.row i{flex:1;aspect-ratio:1;max-width:12px;border-radius:2px;background:var(--divider)}
+.row .full{background:var(--c)}
+.row .on{background:var(--now);box-shadow:0 0 0 1px light-dark(#171717,transparent)}
+.row .wrong{background:var(--error)}
+.blocks{min-height:0}
+.blocks .row{margin-top:10px}
 
 .shank{fill:var(--raised);stroke:var(--rail);stroke-width:1}
 .contacts{fill:var(--muted);opacity:.45}
@@ -190,7 +213,36 @@ aside a{justify-self:start;align-self:start;color:var(--text);text-underline-off
 .bars .floor{fill:none;stroke:var(--rail)}
 aside text{font-size:11px;fill:var(--hint);font-variant-numeric:tabular-nums}
 
+.quiet{padding:7px 6px;color:var(--hint)}
+.quiet:hover,[aria-expanded=true].quiet{color:var(--bright)}
+aside .quiet{justify-self:start;padding:0}
+
+/* ---------- choosing a folder ---------- */
+.folders{display:grid;gap:4px}
+.folders .line{display:grid;grid-template-columns:96px minmax(0,1fr);gap:0 12px;width:100%;padding:8px 0;text-align:left;border-radius:4px}
+.folders .line span{color:var(--hint)}
+.folders .line b{font-weight:600;color:var(--bright);overflow:hidden;text-overflow:ellipsis}
+.folders .line:hover:not(:disabled) b{text-decoration:underline 1px var(--rail);text-underline-offset:4px}
+.folders .line small{grid-column:2;white-space:normal}
+.folders .open{padding:12px 0 20px}
+.folders .open h3{font-size:16px;line-height:24px;font-weight:600;color:var(--bright)}
+.folders .open .note{margin-bottom:14px}
+.computer{margin-top:16px;font-size:12px;line-height:16px;color:var(--hint)}
+.computer.bad{color:var(--error)}
+.picker{display:grid;gap:8px;margin-top:8px}
+.picker .places{height:232px;overflow-y:auto;padding:4px;border-radius:4px;background:var(--raised)}
+aside .picker .places{background:var(--surface)}
+.places button{width:100%;padding:5px 10px;text-align:left;overflow:hidden;text-overflow:ellipsis}
+.places button:hover{background:var(--hover)}
+.places .up button,.places .recording{color:var(--hint)}
+.places .recording{padding:5px 10px}
+.take,.making{display:flex;align-items:center;gap:8px;min-height:34px}
+.take p{flex:1;min-width:0;color:var(--bright)}
+aside .take{flex-wrap:wrap}
+aside .take p{flex-basis:100%}
+
 .empty{margin:auto;width:min(440px,100%);display:grid;gap:20px}
+.empty.first{margin:clamp(0px,9vh,120px) auto auto;width:min(520px,100%)}
 .toast{position:fixed;left:50%;bottom:24px;translate:-50%;max-width:min(640px,90vw);padding:10px 18px;border-radius:6px;background:var(--raised);outline:1px solid var(--rail);color:var(--bright)}
 .toast.bad{color:var(--error)}
 
@@ -211,7 +263,9 @@ aside text{font-size:11px;fill:var(--hint);font-variant-numeric:tabular-nums}
   article>header{grid-template-columns:minmax(0,1fr)}
   .go,.more{justify-content:flex-start}
   .go p{text-align:left}
+  .both{display:block}
   .probes{display:block}
+  .time{height:70vh}
   .probe{grid-row:auto;grid-template-rows:none;margin-bottom:32px}
   .figure{height:360px}
 }
