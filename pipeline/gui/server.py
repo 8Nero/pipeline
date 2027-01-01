@@ -584,7 +584,7 @@ def main():
     port, running = find_port()
     address = f'http://127.0.0.1:{port}'
     if running:
-        print(f"The page is open already: {address}")
+        print(f"The page is open already: {address}", flush=True)
     else:
         server = serve(port)        # from here on, whoever asks gets an answer
         threading.Thread(target=server.serve_forever, daemon=True).start()
